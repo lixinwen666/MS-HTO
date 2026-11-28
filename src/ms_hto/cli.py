@@ -31,6 +31,18 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = PROJECT_ROOT / "configs" / "ic_thermbench_s2.json"
 
 
+def _default_data_root(scope: str) -> Path:
+    """仓库约定的数据位置：``train_data/s<N>/<scope>_steady``（见 README「准备数据」）。"""
+
+    return PROJECT_ROOT / "train_data" / f"s{scope[-1]}"
+
+
+def _default_output_dir(scope: str) -> Path:
+    """默认把训练产物写进仓库内的 ``outputs/<scope>``，不依赖任何固定用户路径。"""
+
+    return PROJECT_ROOT / "outputs" / scope
+
+
 def _read_config(path: str | Path) -> dict[str, Any]:
     config_path = Path(path).expanduser().resolve()
     with config_path.open(encoding="utf-8") as file:
@@ -69,8 +81,9 @@ def _train(args: argparse.Namespace) -> None:
         if key in config and value is not None:
             config[key] = value
     scope = config["scope"]
-    data_directory = resolve_dataset_dir(args.data_root, scope)
-    output_value = args.output or f"/home/lixinwen/MS-HTO/outputs/{scope}"
+    data_root = args.data_root or _default_data_root(scope)
+    data_directory = resolve_dataset_dir(data_root, scope)
+    output_value = args.output or str(_default_output_dir(scope))
     output_directory = Path(output_value).expanduser().resolve()
     if output_directory.exists() and any(output_directory.iterdir()):
         raise FileExistsError(
@@ -167,7 +180,8 @@ def _few_shot(args: argparse.Namespace) -> None:
         if key in config and value is not None:
             config[key] = value
     scope = config["scope"]
-    output_value = args.output or f"/home/lixinwen/MS-HTO/outputs/{scope}_few_shot_loco"
+    data_root = args.data_root or _default_data_root(scope)
+    output_value = args.output or str(PROJECT_ROOT / "outputs" / f"{scope}_few_shot_loco")
     folds = None
     if args.folds:
         folds = [part.strip() for part in args.folds.split(",") if part.strip()]
@@ -200,7 +214,7 @@ def _few_shot(args: argparse.Namespace) -> None:
         "condition_injection": str(config.get("condition_injection", "bottleneck")),
     }
     print(f"scope: {scope}", flush=True)
-    print(f"data root: {Path(args.data_root).expanduser().resolve()}", flush=True)
+    print(f"data root: {Path(data_root).expanduser().resolve()}", flush=True)
     print(f"output: {Path(output_value).expanduser().resolve()}", flush=True)
     print(f"device: {choose_device(args.device)}", flush=True)
     if args.init_from:
@@ -208,7 +222,7 @@ def _few_shot(args: argparse.Namespace) -> None:
     if args.standardizer_from:
         print(f"normalization: {args.standardizer_from}", flush=True)
     run_leave_one_case_out(
-        data_root=args.data_root,
+        data_root=data_root,
         output_dir=output_value,
         scope=scope,
         settings=settings,
@@ -225,7 +239,7 @@ def _evaluate(args: argparse.Namespace) -> None:
     model, standardizer, checkpoint = load_checkpoint(args.checkpoint, device)
     parent_only = is_parent_only_state(checkpoint["model_state"])
     scope = args.scope
-    data_directory = resolve_dataset_dir(args.data_root, scope)
+    data_directory = resolve_dataset_dir(args.data_root or _default_data_root(scope), scope)
     dataset = MatThermalDataset(
         data_directory,
         scope,
@@ -315,8 +329,11 @@ def build_parser() -> argparse.ArgumentParser:
     train_parser = subparsers.add_parser("train", help="train the three-stage model")
     train_parser.add_argument(
         "--data-root",
-        default="/home/lixinwen/ic_therm_bench_data",
-        help="directory containing levelN_steady/ or the .mat pair directly",
+        default=None,
+        help=(
+            "目录，含 levelN_steady/ 或直接放 .mat 对；默认 <仓库>/train_data/s<N>"
+            "（见 README「准备数据」）"
+        ),
     )
     train_parser.add_argument("--scope", choices=("level2", "level3", "level4", "level5"))
     train_parser.add_argument("--config", default=str(DEFAULT_CONFIG))
@@ -358,7 +375,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     evaluate_parser = subparsers.add_parser("evaluate", help="evaluate an MS-HTO checkpoint")
     evaluate_parser.add_argument("--checkpoint", required=True)
-    evaluate_parser.add_argument("--data-root", default="/home/lixinwen/ic_therm_bench_data")
+    evaluate_parser.add_argument(
+        "--data-root",
+        default=None,
+        help="默认 <仓库>/train_data/s<N>（见 README「准备数据」）",
+    )
     evaluate_parser.add_argument(
         "--scope", choices=("level2", "level3", "level4", "level5"), required=True
     )

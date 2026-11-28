@@ -267,7 +267,7 @@
 ## 9. 复现步骤与产物清单
 
 ```bash
-cd /home/lixinwen/MS-HTO
+cd ~/MS-HTO
 
 # 1) 取数据（HF 镜像，可断点续传）
 python3 scripts/fetch_dataset_hf.py --scope level2 --dest train_data/s2

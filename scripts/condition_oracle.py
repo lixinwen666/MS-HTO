@@ -56,7 +56,11 @@ def global_features(power: np.ndarray) -> np.ndarray:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True)
-    parser.add_argument("--data-root", default="/home/lixinwen/ic_therm_bench_data")
+    parser.add_argument(
+        "--data-root",
+        default=None,
+        help="数据目录（含 levelN_steady/）；默认 <仓库>/train_data/s<N>",
+    )
     parser.add_argument("--scope", default="level4")
     parser.add_argument("--split", default="test", choices=("train", "val", "test"))
     parser.add_argument("--device", default="auto")
@@ -66,8 +70,11 @@ def main() -> None:
 
     device = choose_device(args.device)
     model, standardizer, _ = load_checkpoint(Path(args.checkpoint).expanduser(), device)
+    data_root = args.data_root or (
+        Path(__file__).resolve().parents[1] / "train_data" / f"s{args.scope[-1]}"
+    )
     dataset = MatThermalDataset(
-        resolve_dataset_dir(args.data_root, args.scope),
+        resolve_dataset_dir(data_root, args.scope),
         args.scope,
         args.split,
         standardizer=standardizer,

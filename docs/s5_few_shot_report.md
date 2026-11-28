@@ -260,7 +260,7 @@ cosine 与 K 的变化都不显著。**S5 的价值在于把「迁移」这件�
 ## 7. 复现步骤
 
 ```bash
-cd /home/lixinwen/MS-HTO
+cd ~/MS-HTO
 
 # 1) 数据（S5 需要 input.mat / output.mat / manifest.json 三个文件）
 python3 scripts/fetch_dataset_hf.py --scope level5 --dest train_data/s5

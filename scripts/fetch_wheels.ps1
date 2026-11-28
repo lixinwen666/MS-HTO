@@ -6,7 +6,7 @@
 .DESCRIPTION
 EDA1 的实测环境：Linux x86_64 / glibc 2.35 / CPython 3.10.12 / 4x RTX 4090。
 本脚本在 Windows 上用 pip 的交叉下载能力抓 cp310 + manylinux 的 wheel，
-把生成的目录上传到 EDA1 的 /home/lixinwen/MS-HTO/wheels/ 即可离线安装（加 -Zip 可额外打包）。
+把生成的目录上传到 EDA1 的 ~/MS-HTO/wheels/ 即可离线安装（加 -Zip 可额外打包）。
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\scripts\fetch_wheels.ps1
@@ -87,9 +87,9 @@ Write-Host @"
 
 下一步（任选其一，wheel 总量约 3 GB）：
  A. PowerShell 直传目录（推荐，不需要打包）:
-    scp -r "$OutDir" lixinwen@192.168.88.5:/home/lixinwen/MS-HTO/wheels/
+    scp -r "$OutDir" <user>@<eda1-host>:~/MS-HTO/wheels/
  B. VS Code 资源管理器右键远程目录 MS-HTO/wheels -> Upload...，多选全部 .whl
 
 到 EDA1 后执行：
-    bash /home/lixinwen/MS-HTO/scripts/install_offline.sh
+    bash ~/MS-HTO/scripts/install_offline.sh
 "@ -ForegroundColor Cyan

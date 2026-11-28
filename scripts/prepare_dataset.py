@@ -15,7 +15,7 @@
     python3 scripts/prepare_dataset.py \\
         --zip ~/Downloads/level2-5_steady.zip \\
         --scope level2 \\
-        --dest /home/lixinwen/MS-HTO/train_data/s2
+        --dest ~/MS-HTO/train_data/s2
 """
 
 from __future__ import annotations

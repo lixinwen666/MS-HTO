@@ -44,7 +44,7 @@ S4 同口径 **1.3002 → 1.2314 K（−5.3%）**；S2 的 0.3927 K 已经低于
 数据文件需由用户通过项目官方入口获取并解压，例如：
 
 ```text
-/home/lixinwen/ic_therm_bench_data/
+train_data/s2/                 # 默认位置，也可用 --data-root 指向任意目录
 └── level2_steady/
     ├── input.mat
     └── output.mat
@@ -61,9 +61,9 @@ S4 同口径 **1.3002 → 1.2314 K（−5.3%）**；S2 的 0.3927 K 已经低于
 
 ```bash
 python3 scripts/prepare_dataset.py \
-  --zip /home/lixinwen/MS-HTO/train_data/s2/level2-5_steady.zip \
+  --zip ~/MS-HTO/train_data/s2/level2-5_steady.zip \
   --scope level2 \
-  --dest /home/lixinwen/MS-HTO/train_data/s2
+  --dest ~/MS-HTO/train_data/s2
 ```
 
 脚本会：
@@ -77,7 +77,7 @@ python3 scripts/prepare_dataset.py \
 ## 安装
 
 ```bash
-cd /home/lixinwen/MS-HTO
+cd ~/MS-HTO
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
@@ -98,7 +98,7 @@ EDA1 实测（2026-11）：`pypi.org` / `zenodo.org` 返回 403，但 `mirrors.a
 1. 并行下载 wheelhouse（约 2.9 GB，含全部 CUDA 运行时；6 线程 curl，实测 325 s）：
 
    ```bash
-   cd /home/lixinwen/MS-HTO
+   cd ~/MS-HTO
    python3 scripts/fetch_wheels_linux.py --dest ./wheels \
        --requirements requirements-lock.txt          # 补齐 pip/setuptools/wheel 与测试依赖
    ```
@@ -127,11 +127,11 @@ EDA1 实测（2026-11）：`pypi.org` / `zenodo.org` 返回 403，但 `mirrors.a
 ```powershell
 cd <本地仓库目录>
 powershell -ExecutionPolicy Bypass -File .\scripts\fetch_wheels.ps1   # 只要 CPU 版: -TorchBuild cpu
-scp -r "$env:USERPROFILE\Downloads\ms_hto_wheels" lixinwen@192.168.88.5:/home/lixinwen/MS-HTO/wheels/
+scp -r "$env:USERPROFILE\Downloads\ms_hto_wheels" <user>@<eda1-host>:~/MS-HTO/wheels/
 ```
 
 ```bash
-cd /home/lixinwen/MS-HTO && bash scripts/install_offline.sh   # 自动定位 wheels/ 或 wheels/<子目录>/
+cd ~/MS-HTO && bash scripts/install_offline.sh   # 自动定位 wheels/ 或 wheels/<子目录>/
 ```
 
 ## 运行

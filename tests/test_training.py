@@ -2,7 +2,13 @@ import json
 
 import torch
 
-from ms_hto.cli import DEFAULT_CONFIG, build_parser
+from ms_hto.cli import (
+    DEFAULT_CONFIG,
+    PROJECT_ROOT,
+    _default_data_root,
+    _default_output_dir,
+    build_parser,
+)
 from ms_hto.data.ic_thermbench import ICStandardizer
 from ms_hto.models.ms_hto import MSHTO
 from ms_hto.training import (
@@ -253,3 +259,22 @@ def test_default_config_selects_full_condition_injection() -> None:
     assert config["condition_injection"] == "full"
     assert build_parser().parse_args(["train"]).condition_injection is None
     assert make_model().refiner.condition_injection == "bottleneck"
+
+
+def test_cli_default_paths_are_repo_relative() -> None:
+    """仓库被克隆到任何目录/任何用户下都能直接跑：默认路径不得写死绝对路径。
+
+    历史版本把 ``/home/lixinwen/ic_therm_bench_data`` 写死在 ``--data-root`` 默认值里，
+    并把输出目录写成 ``/home/lixinwen/MS-HTO/outputs/<scope>``，换机器即失效。
+    """
+
+    parser = build_parser()
+    assert parser.parse_args(["train"]).data_root is None
+    assert (
+        parser.parse_args(["evaluate", "--checkpoint", "m.pt", "--scope", "level4"]).data_root
+        is None
+    )
+    # 关键点：默认路径由包位置推导（PROJECT_ROOT），与当前用户名 / home 目录无关
+    for scope in ("level2", "level3", "level4", "level5"):
+        assert _default_data_root(scope) == PROJECT_ROOT / "train_data" / f"s{scope[-1]}"
+        assert _default_output_dir(scope) == PROJECT_ROOT / "outputs" / scope
