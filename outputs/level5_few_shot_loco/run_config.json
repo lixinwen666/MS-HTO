@@ -1,0 +1,45 @@
+{
+  "protocol": "leave-one-case-out few-shot",
+  "data": "/home/lixinwen/MS-HTO/train_data/s5/level5_steady",
+  "scope": "level5",
+  "samples": 5000,
+  "cases": [
+    "Case11",
+    "Case12",
+    "Case13",
+    "Case14",
+    "Case15"
+  ],
+  "folds": [
+    "Case11",
+    "Case12",
+    "Case13",
+    "Case14",
+    "Case15"
+  ],
+  "settings": {
+    "epochs_global": 30,
+    "epochs_local_pretrain": 30,
+    "epochs_conditional": 20,
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "lr_scheduler": "none",
+    "batch_size": 8,
+    "num_workers": 0,
+    "support_per_case": 200,
+    "val_fraction": 0.1,
+    "seed": 42
+  },
+  "model_config": {
+    "coarse_size": 16,
+    "patch_size": 16,
+    "patch_overlap": 8,
+    "width": 32,
+    "fno_modes": 6,
+    "unet_base_channels": 32,
+    "patch_batch_size": 32,
+    "in_channels": 7
+  },
+  "init_from": null,
+  "device": "cuda"
+}

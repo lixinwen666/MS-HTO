@@ -1,0 +1,14 @@
+{
+  "scope": "level2",
+  "split": "test",
+  "samples": 3000,
+  "checkpoint": "/home/lixinwen/MS-HTO/outputs/level2_short_patch32/best_ms_hto.pt",
+  "checkpoint_stage": "conditional",
+  "checkpoint_epoch": 2,
+  "evaluated": "full",
+  "metrics": {
+    "mae_K": 1.0295469692548116,
+    "rmse_K": 1.4082421279281783,
+    "max_abs_error_K": 13.938812255859375
+  }
+}

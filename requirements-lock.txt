@@ -1,0 +1,18 @@
+# 锁定版本的运行/测试依赖，用于离线 wheelhouse 安装。
+# 目标平台: EDA1 = Linux x86_64 / glibc 2.35 / CPython 3.10 (cp310)
+# torch 取 CUDA 版时 wheelhouse 里是 2.5.1+cu124；PEP 440 允许 "==2.5.1" 匹配本地版本标签。
+numpy==1.26.4
+h5py==3.11.0
+torch==2.5.1
+pytest==8.3.3
+
+# 测试依赖的传递依赖（纯离线安装时必须显式列出，否则 pip 无处可取）
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+tomli==2.5.0
+exceptiongroup==1.3.2
+
+# wheel 自身的依赖（setuptools/wheel 引导阶段会用到）
+typing-extensions==4.16.0
+

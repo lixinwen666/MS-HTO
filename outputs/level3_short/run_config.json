@@ -1,0 +1,27 @@
+{
+  "scope": "level3",
+  "data_directory": "/home/lixinwen/MS-HTO/train_data/s3/level3_steady",
+  "output_directory": "/home/lixinwen/MS-HTO/outputs/level3_short",
+  "device": "cuda",
+  "model": {
+    "in_channels": 4,
+    "coarse_size": 16,
+    "patch_size": 16,
+    "patch_overlap": 8,
+    "width": 32,
+    "fno_modes": 6,
+    "unet_base_channels": 32,
+    "patch_batch_size": 32
+  },
+  "training": {
+    "batch_size": 8,
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "lr_scheduler": "none",
+    "epochs_global": 3,
+    "epochs_local_pretrain": 3,
+    "epochs_conditional": 2,
+    "num_workers": 0,
+    "seed": 42
+  }
+}

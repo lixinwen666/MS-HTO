@@ -1,0 +1,24 @@
+# --- 环境 / 依赖 / 数据（体积大，不入库）---
+.venv/
+wheels/
+train_data/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
+# --- 训练产物：默认全忽略（含 168 个 *.pt，共 ~1.0 GB），只保留可复核的指标与配置 ---
+outputs/*
+!outputs/*.md
+!outputs/*.json
+!outputs/*/
+outputs/*/*
+!outputs/*/test_metrics.json
+!outputs/*/oracle_test.json
+!outputs/*/run_config.json
+!outputs/*/history.csv
+!outputs/*/normalization.json
+
+# --- 编辑器 / 系统 ---
+.DS_Store
+*.swp
+*.swo

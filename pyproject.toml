@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ms-hto"
+version = "0.1.0"
+description = "Multi-scale hierarchical thermal operator for IC temperature fields"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+  "h5py>=3.8",
+  "torch>=2.0.1",
+]
+
+[project.optional-dependencies]
+classic-mat = ["scipy>=1.10"]
+test = ["pytest>=7.0"]
+
+[project.scripts]
+ms-hto = "ms_hto.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

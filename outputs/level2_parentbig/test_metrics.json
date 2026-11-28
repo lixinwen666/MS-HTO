@@ -1,0 +1,14 @@
+{
+  "scope": "level2",
+  "split": "test",
+  "samples": 3000,
+  "checkpoint": "/home/lixinwen/MS-HTO/outputs/level2_parentbig/best_local_pretrain.pt",
+  "checkpoint_stage": "local_pretrain",
+  "checkpoint_epoch": 1,
+  "evaluated": "full",
+  "metrics": {
+    "mae_K": 0.46690558155377704,
+    "rmse_K": 0.7696428313970219,
+    "max_abs_error_K": 13.1728515625
+  }
+}
