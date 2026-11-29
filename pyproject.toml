@@ -17,6 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 classic-mat = ["scipy>=1.10"]
 test = ["pytest>=7.0"]
+plots = ["matplotlib>=3.8"]
 
 [project.scripts]
 ms-hto = "ms_hto.cli:main"

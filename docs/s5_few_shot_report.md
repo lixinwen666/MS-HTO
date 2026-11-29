@@ -156,6 +156,12 @@ S4 训练集的固定统计量（`target_mean 356.30 K / std 29.17 K`），以�
 - `debiased` = 每个 fold 只减掉**一个常数**（该 fold 预测减真值的平均偏移）；
 - `centered` = 每个样本各自把自身的空间均值换成真值均值（等价于盲基线的口径，属 oracle 诊断）。
 
+![S5 LOCO 逐 fold 误差与 bias/shape 分解](figures/fig5_s5_loco.png)
+
+*图：左 = 5 个 run 的逐 fold 原始 MAE（柱为均值、黑点为单个 fold），绿虚线是盲基线 4.99 K；
+右 = 同一批 fold 的 raw / debiased / centered 均值（`scripts/plot_figures.py --fig fig5`）。
+五组柱子的 centered 都在 4.2–4.7 K，与盲基线同量级，而 raw 是 23–30 K。*
+
 逐 fold 的 bias 从 −64.2 K（K=50 的 Case12）到 +41.0 K（固定归一化的 Case14）不等，而 `debiased`
 一减就是一倍以上的改善（29.49 → 13.40 K）。**一个 fold 一个标量就能解释掉一半以上的误差**，
 说明主因是整体温区错位；`centered` 只剩 4.2–4.7 K，与盲基线（4.99 K）同一水平，
@@ -212,6 +218,12 @@ Case14 的 ch0 35.79 > Case15 16.22，T 却更低）。ch1 = ch2 两列完全相
 「温区本身没有被迁移」。论文里必须同时报告这两条，否则 0.59 K 会被误读成「可用于新 case」。
 更值得注意的是**零样本（15.36 K）优于所有微调结果**：在跨 case 口径下，S5 的 800 个 support
 样本是负收益，说明问题不在「样本不够」，而在「样本覆盖的温区与目标温区无对应关系」。
+
+![四种评估口径的误差量级](figures/fig6_regimes.png)
+
+*图：同一批 checkpoint 在四种口径下的 MAE（对数轴，`scripts/plot_figures.py --fig fig6`）。
+同 case 插值 0.39–1.23 K 在盲基线（4.99 K）之下，跨 case 的零样本（15.36 K）与 LOCO（23.19–30.49 K）
+在它之上——粉色带是 5 个 LOCO run 的均值区间。*
 
 ### 5.2 Refiner 与条件分支在 LOCO 下失效
 

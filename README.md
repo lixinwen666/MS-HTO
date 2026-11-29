@@ -378,6 +378,56 @@ python3 scripts/s5_case_stats.py --data-root train_data/s5
 pytest
 ```
 
+## 结果图表
+
+[`docs/figures/`](docs/figures/) 下的 6 张图由 [`scripts/plot_figures.py`](scripts/plot_figures.py) 从 `outputs/` 的指标与
+逐样本产物生成（图上文字用英文，避免服务器缺中文字体时出现方块；中文结论写在各文档的图注里）：
+
+```bash
+python -m pip install -e ".[plots]"        # matplotlib 是可选依赖
+python3 scripts/plot_figures.py --all      # 或 --fig fig4 --fig fig6，--out 可改目录
+```
+
+| 图 | 结论 | 数据源 |
+|---|---|---|
+| `fig1_field_triptych.png` | 最差样本的误差是**平滑低频偶极**，不是局部噪声/拼接缝 | `outputs/level2_full30/eval_report/eval_samples.npz` |
+| `fig2_error_spectrum.png` | 误差功率 59.7% / 52.8% 在 `k<=1`，`k>=13` 只有 2.9% / 3.2% | 同上（S2）+ `level4_full30` |
+| `fig3_training_curves.png` | 三阶段里**Parent 阶段定下限**，两个 Child 阶段只把曲线压平 | 4 个 run 的 `history.csv` |
+| `fig4_p0prime.png` | `full` 注入两档都赢 −5%，但只有 S2 越过 `oracle16` | `test_metrics.json` + `oracle_test.json` |
+| `fig5_s5_loco.png` | LOCO 的误差主体是**温区偏移**，centered 后只剩 4.2–4.7 K | `outputs/s5_bias_diagnostic.json` |
+| `fig6_regimes.png` | 插值 0.39–1.23 K < 盲基线 4.99 K ≪ 零样本 15.36 K < LOCO 23.19–30.49 K | 上述 + `s5_zeroshot_baseline.json` |
+
+前两张和后两张读的是 `eval_samples.npz` / `summary.json` 等**被 `.gitignore` 排除的中间产物**，
+只有在跑过 `scripts/eval_report.py`、`ms-hto few-shot` 与三个诊断脚本的机器上才能重新生成；
+`fig3` / `fig4` / `fig6` 只读已入库的 `history.csv`、`test_metrics.json`、`oracle_test.json`，克隆下来即可复现。
+
+### 误差是低频偏置，不是局部算子不够强
+
+![最差测试样本的四联图](docs/figures/fig1_field_triptych.png)
+
+*S2 满量模型 128 个被评估样本里最差的一个（id=12078，MAE 4.756 K、max |error| 15.97 K）：热点位置对得上，
+误差场却是一整片南北偶极（上半 −15 K、下半 +10 K）。这正是 §「当前瓶颈」说的 Parent 电平误差。*
+
+![径向误差功率谱](docs/figures/fig2_error_spectrum.png)
+
+*误差功率集中在 `k<=1` 且随 k 单调衰减；`k=32` 的翘尾是 Nyquist 角点分箱的聚合效应，不计入频段统计。*
+
+### 三阶段训练与 P0'
+
+![三阶段验证曲线](docs/figures/fig3_training_curves.png)
+
+*横轴是拼接后的累计 epoch（`history.csv` 里每个阶段的 epoch 都从 1 开始）。*
+
+![P0' 2x2 与 oracle16 天花板](docs/figures/fig4_p0prime.png)
+
+*虚线是同一 checkpoint 上用「真值降采样」当条件（权重不变）的 `oracle16` 天花板。*
+
+### S5：跨 case 的温区迁移没有学到
+
+![S5 LOCO 逐 fold 误差与分解](docs/figures/fig5_s5_loco.png)
+
+![四种评估口径的误差量级](docs/figures/fig6_regimes.png)
+
 ## 输出文件
 
 训练目录中包含：

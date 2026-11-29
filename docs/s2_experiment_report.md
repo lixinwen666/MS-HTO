@@ -157,6 +157,12 @@
   ⚠️ 这个判断**只对 6-epoch 成立**：训满 30/30/20 后 train RMSE 降到 0.43 K 而 val 卡在 1.08 K
   （train/val ≈ 2.5×），过拟合已经出现，见 §11.6。
 
+![三阶段验证曲线](figures/fig3_training_curves.png)
+
+*图：四个 run 的验证 RMSE（`history.csv`），横轴是把各阶段 epoch 拼接后的累计 epoch
+（`scripts/plot_figures.py --fig fig3`）。蓝色 S2 满量、绿色 S2 满量 + cosine、红色 S4 满量都在
+**第一个（Parent）阶段**拿到绝大部分降幅，两个 Child 阶段只把曲线压平；灰色点线是 2/2/2 短程。*
+
 ### 5.2 测试集指标（3000 样本，`test_metrics.json` 与 `eval_report/summary.json` 逐位一致）
 
 | 指标 | 值 |
