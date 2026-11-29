@@ -385,6 +385,7 @@ pytest
 
 ```bash
 python -m pip install -e ".[plots]"        # matplotlib 是可选依赖
+# 本机 pypi.org 不可达时：python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple 'matplotlib>=3.8'
 python3 scripts/plot_figures.py --all      # 或 --fig fig4 --fig fig6，--out 可改目录
 ```
 
@@ -397,9 +398,11 @@ python3 scripts/plot_figures.py --all      # 或 --fig fig4 --fig fig6，--out �
 | `fig5_s5_loco.png` | LOCO 的误差主体是**温区偏移**，centered 后只剩 4.2–4.7 K | `outputs/s5_bias_diagnostic.json` |
 | `fig6_regimes.png` | 插值 0.39–1.23 K < 盲基线 4.99 K ≪ 零样本 15.36 K < LOCO 23.19–30.49 K | 上述 + `s5_zeroshot_baseline.json` |
 
-前两张和后两张读的是 `eval_samples.npz` / `summary.json` 等**被 `.gitignore` 排除的中间产物**，
-只有在跑过 `scripts/eval_report.py`、`ms-hto few-shot` 与三个诊断脚本的机器上才能重新生成；
-`fig3` / `fig4` / `fig6` 只读已入库的 `history.csv`、`test_metrics.json`、`oracle_test.json`，克隆下来即可复现。
+`fig1` / `fig2` 读 `eval_samples.npz`（被 `.gitignore` 排除，需先跑 `scripts/eval_report.py`）；
+`fig5` 还额外读 `outputs/level5_few_shot_loco/summary.json` 里的盲基线（同样被排除，需先跑
+`ms-hto few-shot` 与 [`scripts/fold_bias_diagnostic.py`](scripts/fold_bias_diagnostic.py)）；
+`fig3` / `fig4` / `fig6` 只读已入库的 `history.csv`、`test_metrics.json`、`oracle_test.json`、
+`s5_bias_diagnostic.json`、`s5_zeroshot_baseline.json`，克隆下来即可复现。
 
 ### 误差是低频偏置，不是局部算子不够强
 
