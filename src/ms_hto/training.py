@@ -48,7 +48,40 @@ def model_config(model: MSHTO) -> dict[str, Any]:
         "unet_base_channels": refiner_layer.out_channels,
         "patch_batch_size": model.patch_batch_size,
         "condition_injection": model.refiner.condition_injection,
+        "level_branch": model.level_branch,
     }
+
+
+def configure_model_level(model: MSHTO, standardizer: ICStandardizer) -> None:
+    """把标准器里的电平/残差尺度注入 ``level_branch`` 模型。
+
+    组合输出需要知道 ``level_std`` / ``residual_std`` 才能把
+    ``(电平, 去均值残差场)`` 换回物理温度，因此训练前与加载检查点后都必须调用；
+    对 ``level_branch=False`` 的模型是空操作。
+    """
+    if not model.level_branch:
+        return
+    if not standardizer.has_level_statistics:
+        raise ValueError(
+            "level_branch model needs level statistics in the standardizer, but this "
+            "checkpoint/normalization only stores target_mean/target_std; retrain with "
+            "this version (or turn level_branch off)"
+        )
+    model.configure_level_scales(
+        level_std=standardizer.level_std,
+        residual_std=standardizer.residual_std,
+        level_mean=standardizer.level_mean,
+        target_mean=standardizer.target_mean,
+        target_std=standardizer.target_std,
+    )
+
+
+def _level_targets(
+    target: torch.Tensor, standardizer: ICStandardizer
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """归一化目标 → ``(归一化电平 (B,1,1), 归一化残差场 (B,H,W))``。"""
+    physical = standardizer.denormalize_target(target)
+    return standardizer.split_target(physical)
 
 
 def _cpu_state_dict(module: nn.Module) -> dict[str, torch.Tensor]:
@@ -203,6 +236,8 @@ def _train_parent_epoch(
     optimizer: torch.optim.Optimizer,
     device: torch.device,
     *,
+    standardizer: ICStandardizer | None = None,
+    level_loss_weight: float = 1.0,
     scheduler: Any | None = None,
 ) -> float:
     model.parent.train()
@@ -211,16 +246,26 @@ def _train_parent_epoch(
     for inputs, target in loader:
         inputs = inputs.to(device, non_blocking=True)
         target = target.to(device, non_blocking=True)
-        coarse_target = F.interpolate(
-            target.unsqueeze(1),
-            size=(model.coarse_size, model.coarse_size),
-            mode="area",
-        )
         optimizer.zero_grad(set_to_none=True)
-        prediction = model.parent(
-            F.adaptive_avg_pool2d(inputs, (model.coarse_size, model.coarse_size))
-        )
-        loss = F.mse_loss(prediction, coarse_target)
+        if model.level_branch:
+            level_target, residual_target = _level_targets(target, standardizer)
+            coarse_target = F.interpolate(
+                residual_target.unsqueeze(1),
+                size=(model.coarse_size, model.coarse_size),
+                mode="area",
+            )
+            prediction, level_prediction = model.predict_parent_coarse(inputs)
+            loss = F.mse_loss(prediction, coarse_target) + level_loss_weight * (
+                F.mse_loss(level_prediction.reshape(-1), level_target.reshape(-1))
+            )
+        else:
+            coarse_target = F.interpolate(
+                target.unsqueeze(1),
+                size=(model.coarse_size, model.coarse_size),
+                mode="area",
+            )
+            prediction = model.predict_parent_coarse(inputs)[0]
+            loss = F.mse_loss(prediction, coarse_target)
         loss.backward()
         optimizer.step()
         if scheduler is not None:
@@ -237,6 +282,8 @@ def _train_refiner_epoch(
     device: torch.device,
     use_condition: bool,
     *,
+    standardizer: ICStandardizer | None = None,
+    level_loss_weight: float = 1.0,
     scheduler: Any | None = None,
 ) -> float:
     model.train()
@@ -246,8 +293,18 @@ def _train_refiner_epoch(
         inputs = inputs.to(device, non_blocking=True)
         target = target.to(device, non_blocking=True)
         optimizer.zero_grad(set_to_none=True)
-        prediction = model(inputs, use_condition=use_condition).squeeze(1)
-        loss = F.mse_loss(prediction, target)
+        if model.level_branch:
+            level_target, residual_target = _level_targets(target, standardizer)
+            residual_prediction, level_prediction = model(
+                inputs, use_condition=use_condition, return_components=True
+            )
+            loss = F.mse_loss(residual_prediction.squeeze(1), residual_target) + (
+                level_loss_weight
+                * F.mse_loss(level_prediction.reshape(-1), level_target.reshape(-1))
+            )
+        else:
+            prediction = model(inputs, use_condition=use_condition).squeeze(1)
+            loss = F.mse_loss(prediction, target)
         loss.backward()
         optimizer.step()
         if scheduler is not None:
@@ -272,6 +329,7 @@ def _train_stage(
     history_path: Path,
     use_condition: bool | None,
     train_epoch: Callable[..., float],
+    level_loss_weight: float = 1.0,
 ) -> tuple[dict[str, torch.Tensor], dict[str, float]]:
     best_rmse = math.inf
     best_state: dict[str, torch.Tensor] | None = None
@@ -285,7 +343,13 @@ def _train_stage(
     for epoch in range(1, epochs + 1):
         if stage == "global":
             train_loss = train_epoch(
-                model, train_loader, optimizer, device, scheduler=scheduler
+                model,
+                train_loader,
+                optimizer,
+                device,
+                standardizer=standardizer,
+                level_loss_weight=level_loss_weight,
+                scheduler=scheduler,
             )
             validation = evaluate_parent(model, val_loader, standardizer, device)
             state = _cpu_state_dict(model.parent)
@@ -296,6 +360,8 @@ def _train_stage(
                 optimizer,
                 device,
                 use_condition,
+                standardizer=standardizer,
+                level_loss_weight=level_loss_weight,
                 scheduler=scheduler,
             )
             validation = evaluate_full_model(
@@ -359,14 +425,22 @@ def train_pipeline(
     epochs_local_pretrain: int,
     epochs_conditional: int,
     lr_scheduler: str = "none",
+    level_loss_weight: float = 1.0,
 ) -> Path:
     """三阶段训练。
 
     ``lr_scheduler`` 接受单个名字（``"cosine"`` → 三个阶段都用余弦退火）或
     逗号分隔的三个名字（``"none,none,cosine"`` → 只有条件微调阶段退火）。
+
+    ``level_loss_weight`` 只在 ``model.level_branch=True`` 时起作用：总损失为
+    ``MSE(残差场) + weight * MSE(电平)``，两项都以各自尺度归一化，因此默认 ``1.0``
+    就是「等权」。
     """
     if min(epochs_global, epochs_local_pretrain, epochs_conditional) < 1:
         raise ValueError("all three training stages require at least one epoch")
+    if level_loss_weight < 0:
+        raise ValueError("level_loss_weight must be non-negative")
+    configure_model_level(model, standardizer)
     scheduler_global, scheduler_local, scheduler_conditional = parse_lr_schedulers(
         lr_scheduler
     )
@@ -400,6 +474,7 @@ def train_pipeline(
         history_path=history_path,
         use_condition=None,
         train_epoch=_train_parent_epoch,
+        level_loss_weight=level_loss_weight,
     )
 
     for parameter in model.parent.parameters():
@@ -429,6 +504,7 @@ def train_pipeline(
         history_path=history_path,
         use_condition=False,
         train_epoch=_train_refiner_epoch,
+        level_loss_weight=level_loss_weight,
     )
 
     for parameter in model.refiner.condition_parameters():
@@ -454,6 +530,7 @@ def train_pipeline(
         history_path=history_path,
         use_condition=True,
         train_epoch=_train_refiner_epoch,
+        level_loss_weight=level_loss_weight,
     )
     final_checkpoint = output_path / "best_ms_hto.pt"
     if not final_checkpoint.is_file():
@@ -500,4 +577,5 @@ def load_checkpoint(
     else:
         model.load_state_dict(state)
     standardizer = ICStandardizer.from_dict(checkpoint["standardizer"])
+    configure_model_level(model, standardizer)
     return model, standardizer, checkpoint

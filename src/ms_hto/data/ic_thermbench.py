@@ -251,25 +251,53 @@ def _validate_explicit_indices(
 
 
 class ICStandardizer:
+    """输入/输出的标准化统计量。
+
+    除了全体像素的 ``target_mean`` / ``target_std``，还可以携带一组**电平统计量**
+    （``level_mean`` / ``level_std`` / ``residual_std``）：把 ``T`` 拆成逐样本均值
+    ``level`` 与去均值残差 ``T - level`` 之后的尺度。三项要么都有、要么都没有，
+    缺少它们时老行为（只按 ``target_std`` 归一化）完全不变。
+    """
+
     def __init__(
         self,
         input_mean: list[float],
         input_std: list[float],
         target_mean: float,
         target_std: float,
+        level_mean: float | None = None,
+        level_std: float | None = None,
+        residual_std: float | None = None,
     ) -> None:
         if len(input_mean) != len(input_std) or not input_mean:
             raise ValueError("input mean/std must have equal, nonzero channel counts")
         if any(value <= 0 for value in input_std) or target_std <= 0:
             raise ValueError("standard deviations must be positive")
+        provided = [level_mean, level_std, residual_std]
+        if any(value is None for value in provided) != all(
+            value is None for value in provided
+        ):
+            raise ValueError(
+                "level statistics must be provided together "
+                "(level_mean, level_std, residual_std)"
+            )
+        if level_mean is not None and (level_std <= 0 or residual_std <= 0):
+            raise ValueError("level/residual standard deviations must be positive")
         self.input_mean = torch.tensor(input_mean, dtype=torch.float32)
         self.input_std = torch.tensor(input_std, dtype=torch.float32)
         self.target_mean = float(target_mean)
         self.target_std = float(target_std)
+        self.level_mean = None if level_mean is None else float(level_mean)
+        self.level_std = None if level_std is None else float(level_std)
+        self.residual_std = None if residual_std is None else float(residual_std)
 
     @property
     def input_channels(self) -> int:
         return len(self.input_mean)
+
+    @property
+    def has_level_statistics(self) -> bool:
+        return self.level_std is not None
 
     def normalize_inputs(self, values: torch.Tensor) -> torch.Tensor:
         mean = self.input_mean.to(device=values.device).view(1, -1, 1, 1)
@@ -282,13 +310,44 @@ class ICStandardizer:
     def denormalize_target(self, target: torch.Tensor) -> torch.Tensor:
         return target * self.target_std + self.target_mean
 
+    def _require_level_statistics(self, name: str) -> None:
+        if not self.has_level_statistics:
+            raise ValueError(
+                f"{name} needs level statistics, but this standardizer only stores "
+                "target_mean/target_std (old normalization.json)"
+            )
+
+    def normalize_level(self, level: torch.Tensor) -> torch.Tensor:
+        """逐样本均值（物理 K）→ 归一化电平。"""
+        self._require_level_statistics("normalize_level")
+        return (level - self.level_mean) / self.level_std
+
+    def denormalize_level(self, value: torch.Tensor) -> torch.Tensor:
+        self._require_level_statistics("denormalize_level")
+        return value * self.level_std + self.level_mean
+
+    def normalize_residual(self, residual: torch.Tensor) -> torch.Tensor:
+        """去均值残差场（物理 K）→ 归一化残差。"""
+        self._require_level_statistics("normalize_residual")
+        return residual / self.residual_std
+
+    def split_target(self, target: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """物理目标 ``(B,H,W)`` → ``(归一化电平 (B,1,1), 归一化残差场 (B,H,W))``。"""
+        level = target.mean(dim=(-2, -1), keepdim=True)
+        return self.normalize_level(level), self.normalize_residual(target - level)
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        values: dict[str, Any] = {
             "input_mean": self.input_mean.tolist(),
             "input_std": self.input_std.tolist(),
             "target_mean": self.target_mean,
             "target_std": self.target_std,
         }
+        if self.has_level_statistics:
+            values["level_mean"] = self.level_mean
+            values["level_std"] = self.level_std
+            values["residual_std"] = self.residual_std
+        return values
 
     @classmethod
     def from_dict(cls, values: dict[str, Any]) -> "ICStandardizer":
@@ -297,6 +356,9 @@ class ICStandardizer:
             input_std=values["input_std"],
             target_mean=values["target_mean"],
             target_std=values["target_std"],
+            level_mean=values.get("level_mean"),
+            level_std=values.get("level_std"),
+            residual_std=values.get("residual_std"),
         )
 
     def save(self, path: str | Path) -> None:
@@ -436,6 +498,10 @@ def compute_standardizer(
         input_square_sum = np.zeros(channels, dtype=np.float64)
         target_sum = 0.0
         target_square_sum = 0.0
+        level_sum = 0.0
+        level_square_sum = 0.0
+        residual_square_sum = 0.0
+        sample_count = 0
         pixel_count = 0
         for start in range(0, len(selected), chunk_size):
             chunk_indices = selected[start : start + chunk_size]
@@ -447,18 +513,32 @@ def compute_standardizer(
             input_square_sum += np.square(inputs).sum(axis=(0, 2, 3))
             target_sum += float(targets.sum())
             target_square_sum += float(np.square(targets).sum())
+            flat_targets = targets.reshape(targets.shape[0], -1)
+            levels = flat_targets.mean(axis=1)
+            level_sum += float(levels.sum())
+            level_square_sum += float(np.square(levels).sum())
+            residual_square_sum += float(
+                np.square(flat_targets - levels[:, None]).sum()
+            )
+            sample_count += targets.shape[0]
             pixel_count += targets.shape[0] * targets.shape[1] * targets.shape[2]
-    if pixel_count == 0:
+    if pixel_count == 0 or sample_count == 0:
         raise ValueError("the selected split contains no pixels")
     input_mean = input_sum / pixel_count
     input_variance = np.maximum(input_square_sum / pixel_count - input_mean**2, 1e-12)
     target_mean = target_sum / pixel_count
     target_variance = max(target_square_sum / pixel_count - target_mean**2, 1e-12)
+    level_mean = level_sum / sample_count
+    level_variance = max(level_square_sum / sample_count - level_mean**2, 1e-12)
+    residual_variance = max(residual_square_sum / pixel_count, 1e-12)
     return ICStandardizer(
         input_mean=input_mean.tolist(),
         input_std=np.sqrt(input_variance).tolist(),
         target_mean=target_mean,
         target_std=float(np.sqrt(target_variance)),
+        level_mean=float(level_mean),
+        level_std=float(np.sqrt(level_variance)),
+        residual_std=float(np.sqrt(residual_variance)),
     )
 
 

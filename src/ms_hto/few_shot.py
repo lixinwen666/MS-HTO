@@ -66,6 +66,7 @@ class FewShotSettings:
     support_per_case: int | None = 200
     val_fraction: float = 0.1
     seed: int = 42
+    level_loss_weight: float = 1.0
 
 
 def _make_loader(
@@ -198,6 +199,7 @@ def run_fold(
         epochs_local_pretrain=settings.epochs_local_pretrain,
         epochs_conditional=settings.epochs_conditional,
         lr_scheduler=settings.lr_scheduler,
+        level_loss_weight=settings.level_loss_weight,
     )
     trained, trained_standardizer, checkpoint = load_checkpoint(best_path, device)
     trained.eval()

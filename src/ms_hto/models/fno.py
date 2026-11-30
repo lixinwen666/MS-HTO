@@ -55,12 +55,22 @@ class SpectralConv2d(nn.Module):
 
 
 class FNO2d(nn.Module):
+    """谱卷积主干 + 一个可选的全局标量出口。
+
+    ``level_head=True`` 时额外给出 ``forward_with_level``：在共享主干之上，
+    用 ``GlobalAvgPool → MLP`` 输出一个标量（逐样本电平）。之所以把池化放在
+    **主干之后**，是因为电平是全局泛函（与布局有关），先池化输入会丢掉布局信息
+    ——``docs/s2_model_diagnostics.md`` 的探针显示「全局矩 + 二次项」对 S2 电平只能
+    做到 MAE 1.93 K，远差于让网络自己看场。
+    """
+
     def __init__(
         self,
         in_channels: int,
         width: int = 32,
         modes: int = 6,
         layers: int = 4,
+        level_head: bool = False,
     ) -> None:
         super().__init__()
         self.in_channels = in_channels
@@ -76,6 +86,15 @@ class FNO2d(nn.Module):
             nn.GELU(),
             nn.Conv2d(width, 1, kernel_size=1),
         )
+        self.level_head: nn.Sequential | None = (
+            nn.Sequential(
+                nn.Linear(width, width),
+                nn.GELU(),
+                nn.Linear(width, 1),
+            )
+            if level_head
+            else None
+        )
 
     @staticmethod
     def _coordinates(values: torch.Tensor) -> torch.Tensor:
@@ -86,7 +105,8 @@ class FNO2d(nn.Module):
         grid = torch.stack((grid_x, grid_y), dim=0)
         return grid.unsqueeze(0).expand(batch, -1, -1, -1)
 
-    def forward(self, values: torch.Tensor) -> torch.Tensor:
+    def encode(self, values: torch.Tensor) -> torch.Tensor:
+        """共享谱卷积主干：``forward`` 与 ``forward_with_level`` 都复用这一段。"""
         if values.ndim != 4 or values.shape[1] != self.in_channels:
             raise ValueError(
                 f"expected input (B,{self.in_channels},H,W), got {tuple(values.shape)}"
@@ -96,4 +116,16 @@ class FNO2d(nn.Module):
         )
         for spectral, local in zip(self.spectral_layers, self.local_layers):
             hidden = torch.nn.functional.gelu(spectral(hidden) + local(hidden))
-        return self.output_projection(hidden)
+        return hidden
+
+    def forward(self, values: torch.Tensor) -> torch.Tensor:
+        return self.output_projection(self.encode(values))
+
+    def forward_with_level(self, values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """返回 ``(场, 电平)``：场为 ``(B,1,H,W)``，电平为 ``(B,1)``（均为归一化单位）。"""
+        if self.level_head is None:
+            raise ValueError("this FNO2d was built without a level head")
+        hidden = self.encode(values)
+        level = self.level_head(hidden.mean(dim=(2, 3)))
+        return self.output_projection(hidden), level
+

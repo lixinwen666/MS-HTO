@@ -80,6 +80,11 @@ def _train(args: argparse.Namespace) -> None:
     for key, value in vars(args).items():
         if key in config and value is not None:
             config[key] = value
+    # 「显式电平」开关不在预设 JSON 里也能用命令行打开
+    if args.level_branch:
+        config["level_branch"] = True
+    if args.level_loss_weight is not None:
+        config["level_loss_weight"] = args.level_loss_weight
     scope = config["scope"]
     data_root = args.data_root or _default_data_root(scope)
     data_directory = resolve_dataset_dir(data_root, scope)
@@ -123,6 +128,7 @@ def _train(args: argparse.Namespace) -> None:
         unet_base_channels=int(config["unet_base_channels"]),
         patch_batch_size=int(config["patch_batch_size"]),
         condition_injection=str(config.get("condition_injection", "bottleneck")),
+        level_branch=bool(config.get("level_branch", False)),
     ).to(device)
     run_config = {
         "scope": scope,
@@ -139,12 +145,14 @@ def _train(args: argparse.Namespace) -> None:
             "unet_base_channels": int(config["unet_base_channels"]),
             "patch_batch_size": model.patch_batch_size,
             "condition_injection": model.refiner.condition_injection,
+            "level_branch": model.level_branch,
         },
         "training": {
             "batch_size": batch_size,
             "learning_rate": float(config["learning_rate"]),
             "weight_decay": float(config["weight_decay"]),
             "lr_scheduler": str(config.get("lr_scheduler", "none")),
+            "level_loss_weight": float(config.get("level_loss_weight", 1.0)),
             "epochs_global": int(config["epochs_global"]),
             "epochs_local_pretrain": int(config["epochs_local_pretrain"]),
             "epochs_conditional": int(config["epochs_conditional"]),
@@ -168,6 +176,7 @@ def _train(args: argparse.Namespace) -> None:
         epochs_local_pretrain=int(config["epochs_local_pretrain"]),
         epochs_conditional=int(config["epochs_conditional"]),
         lr_scheduler=str(config.get("lr_scheduler", "none")),
+        level_loss_weight=float(config.get("level_loss_weight", 1.0)),
     )
     print(f"best checkpoint: {checkpoint}", flush=True)
 
@@ -179,6 +188,8 @@ def _few_shot(args: argparse.Namespace) -> None:
     for key, value in vars(args).items():
         if key in config and value is not None:
             config[key] = value
+    if getattr(args, "level_branch", False):
+        config["level_branch"] = True
     scope = config["scope"]
     data_root = args.data_root or _default_data_root(scope)
     output_value = args.output or str(PROJECT_ROOT / "outputs" / f"{scope}_few_shot_loco")
@@ -202,6 +213,7 @@ def _few_shot(args: argparse.Namespace) -> None:
         support_per_case=support_per_case,
         val_fraction=float(args.val_fraction),
         seed=int(config["seed"]),
+        level_loss_weight=float(config.get("level_loss_weight", 1.0)),
     )
     model_config = {
         "coarse_size": int(config["coarse_size"]),
@@ -212,6 +224,7 @@ def _few_shot(args: argparse.Namespace) -> None:
         "unet_base_channels": int(config["unet_base_channels"]),
         "patch_batch_size": int(config["patch_batch_size"]),
         "condition_injection": str(config.get("condition_injection", "bottleneck")),
+        "level_branch": bool(config.get("level_branch", False)),
     }
     print(f"scope: {scope}", flush=True)
     print(f"data root: {Path(data_root).expanduser().resolve()}", flush=True)
@@ -366,6 +379,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     train_parser.add_argument(
+        "--level-branch",
+        action="store_true",
+        default=None,
+        help=(
+            "显式电平分解：Parent 全局出口预测逐样本均值，场分支只拟合去均值残差，"
+            "损失为 MSE(残差) + w*MSE(电平)（见 docs/s2_model_diagnostics.md「电平」）"
+        ),
+    )
+    train_parser.add_argument(
+        "--level-loss-weight",
+        type=float,
+        help="电平损失权重 λ（默认 1.0，两项各自按自身尺度归一化后等权）",
+    )
+    train_parser.add_argument(
         "--lr-scheduler",
         help=(
             "none=整阶段固定 lr（默认）；cosine=按阶段内 step 数余弦退火到 5%%；"
@@ -439,6 +466,9 @@ def build_parser() -> argparse.ArgumentParser:
     few_shot_parser.add_argument("--learning-rate", type=float)
     few_shot_parser.add_argument("--weight-decay", type=float)
     few_shot_parser.add_argument("--lr-scheduler")
+    few_shot_parser.add_argument(
+        "--level-branch", action="store_true", default=None, help="打开显式电平分解"
+    )
     few_shot_parser.add_argument(
         "--condition-injection", choices=("bottleneck", "full")
     )

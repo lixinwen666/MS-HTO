@@ -246,6 +246,81 @@ ms-hto train --data-root train_data/s2 --scope level2 \
 `condition_injection` 会写进 `run_config.json` 与 checkpoint 的 `model_config`；旧 checkpoint（没有该字段）自动回落到
 `bottleneck`，`ms-hto evaluate --checkpoint ...` 不需要额外参数。`ms-hto smoke` 会同时跑两种口径。
 
+#### 显式电平分支（`--level-branch`）
+
+目标改写为 `T = level + T_residual`：
+
+| 分量 | 由谁预测 | 归一化尺度 | 约束 |
+| --- | --- | --- | --- |
+| 电平 `level = mean(T)` | Parent 主干 → 全局平均池化 → 2 层 MLP（`FNO2d.level_head`，+2,401 参数 / +0.076%） | `level_std` | 标量，逐样本 |
+| 残差场 `T_residual` | Parent 场 + Refiner（与基线完全相同的通路） | `residual_std` | **强制去均值**，直流分量只有电平头一个来源 |
+
+两个尺度由 `compute_standardizer` 一起统计，并用 ANOVA 恒等式 `target_var = level_var + residual_var`
+自检（`normalization.json` 新增 `level_mean / level_std / residual_std` 三个字段，**三者要么都有要么都没有**；
+缺字段的老文件按「无电平统计」加载，行为不变）。损失是两项之和：
+
+```
+loss = MSE(residual_pred, residual_target) + λ · MSE(level_pred, level_target)     # λ = --level-loss-weight，默认 1.0
+```
+
+两项各自除以自身尺度，所以 `λ=1` 就是「电平与形状等权」。这正好对症当前的问题：全量 15000 个样本上
+S2 的电平占信号能量 **59.1%**（`15.21² / 19.78²`）、S4 占 **86.9%**（`27.15² / 29.12²`），
+基线用一个总 MSE 时形状误差的权重被压成 `(residual_std/target_std)²`；等权之后形状误差的
+相对权重放大 **≈2.4×（S2）/ ≈7.6×（S4）**。
+
+```bash
+# A/B：基线（不开电平分支，就是历史口径）
+ms-hto train --data-root train_data/s2 --scope level2 \
+  --output outputs/level2_ab_base --coarse-size 32 --width 48 --fno-modes 12 \
+  --condition-injection full
+
+# 打开电平分支
+ms-hto train --data-root train_data/s2 --scope level2 \
+  --output outputs/level2_ab_level --coarse-size 32 --width 48 --fno-modes 12 \
+  --condition-injection full --level-branch --level-loss-weight 1.0
+```
+
+`level_branch` 默认 `False`（`MSHTO(...)`、CLI、`model_config` 都是），`--level-branch` 只负责「打开」
+（配置文件里写了 `true` 想临时关掉，就删掉该字段或换一个配置文件）；旧 checkpoint 加载路径完全不变；
+打开后 checkpoint 里的 `model_config.level_branch=True`，`ms-hto evaluate` / `scripts/eval_report.py`
+不用加参数（组合回 target-normalized 单位在 `MSHTO.forward` 内部完成，下游只看到全场预测）。
+
+把误差拆成电平 / 形状两项（平方误差严格可加，`RMSE² = 电平 RMSE² + 形状 RMSE²`）：
+
+```bash
+python3 scripts/level_ab_report.py \
+  --checkpoint outputs/level2_ab_base/best_ms_hto.pt \
+  --checkpoint outputs/level2_ab_level/best_ms_hto.pt \
+  --data-root train_data/s2 --scope level2 --split test \
+  --json outputs/level2_ab_level_branch.json
+```
+
+满量 A/B（30/30/20、seed 42、`coarse 32 / width 48 / modes 12 / full`，两卡并行；S2 测试集
+3000 样本，产物在 `outputs/level2_ab_{base,level}_seed42/`）：
+
+| 口径 | 测试 MAE | 测试 RMSE | 电平 RMSE | 形状 RMSE | 最大误差 |
+| --- | --- | --- | --- | --- | --- |
+| 基线（≈ `outputs/level2_parentbig_fullinj`） | 0.3914 K | 0.6629 K | 0.1809 K | 0.6377 K | 11.87 K |
+| `--level-branch`（λ=1） | **0.3858 K（−1.4%）** | **0.6478 K（−2.3%）** | **0.1633 K（−9.7%）** | **0.6269 K（−1.7%）** | **11.01 K（−7.3%）** |
+
+收益主要落在电平项（−9.7%），形状项也降了（−1.7%）——只看总 RMSE 的话两项加起来只有 −2.3%。
+分阶段 val 与逐样本尾部分布（基线的大偏差来自 1–2.5% 的离群样本）见
+[`docs/s2_model_diagnostics.md`](docs/s2_model_diagnostics.md) §12.1–§12.2。
+
+同一份配置换到 S4（电平占 86.9% 的能量，产物 `outputs/level4_parentbig_fullinj` vs
+`outputs/level4_ab_level_seed42`）结果**方向相反**：
+
+| 口径 | 测试 MAE | 测试 RMSE | 电平 RMSE | 形状 RMSE | `dc_share` |
+| --- | --- | --- | --- | --- | --- |
+| 基线 | 1.2314 K | 1.7100 K | 1.0596 K | 1.3421 K | 38.4% |
+| `--level-branch` | **1.1284 K（−8.4%）** | **1.5832 K（−7.4%）** | 1.2105 K（**+14.2%**） | **1.0205 K（−24.0%）** | 58.5% |
+
+总误差收益比 S2 大得多（−7.4% vs −2.3%），但这次是**用变差的电平换来的**：形状 RMSE 掉了 24%，
+电平 RMSE 涨了 14%（电平头在 σ(level)≈27 K 的摆幅上容量不够）。也就是说这是一个
+「拿电平头容量换场分支自由」的取舍，哪一个更值取决于该 level 上 DC 与形状谁更难——
+拆解报告是唯一能看出方向的手段。细节与收缩诊断见同一份文档 §12.3。
+
+
 同一套超参（30/30/20、`none`、seed 42）直接换 `--scope/--data-root` 也能在 S3/S4 上满量收敛，3000 个测试样本：
 
 | level | 输入通道 | 测试 MAE | 测试 RMSE | 最大绝对误差 | 输入盲基线 MAE | 模型 / 盲基线 |
