@@ -1,0 +1,12 @@
+{
+  "arch": "unet_full",
+  "parameters": 3169356,
+  "checkpoint": "/home/lixinwen/MS-HTO/outputs/level2_v2_unet_full_seed42/best.pt",
+  "epoch": 179,
+  "stage": "baseline",
+  "scope": "level2",
+  "split": "test",
+  "mae_K": 0.21056857937574386,
+  "rmse_K": 0.36164325110201084,
+  "max_abs_error_K": 8.334991455078125
+}

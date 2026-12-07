@@ -1,0 +1,34 @@
+{
+  "scope": "level2",
+  "split": "test",
+  "data_directory": "/home/lixinwen/MS-HTO/train_data/s2/level2_steady",
+  "runs": [
+    {
+      "name": "level2_baseline_parallel_seed42",
+      "checkpoint": "/home/lixinwen/MS-HTO/outputs/level2_baseline_parallel_seed42/best.pt",
+      "stage": "baseline",
+      "epoch": 59,
+      "kind": "baseline",
+      "arch": "fno_unet_parallel",
+      "parameters": 3151682,
+      "level_branch": false,
+      "parent_only_state": false,
+      "samples": 3000,
+      "mae_K": 0.3039992561936378,
+      "rmse_K": 0.46012711840903253,
+      "level_mae_K": 0.09879082828760147,
+      "level_rmse_K": 0.13104994143623241,
+      "level_bias_K": -0.03883658730983734,
+      "level_slope": 0.9965455914350638,
+      "level_corr": 0.9999719736998817,
+      "level_p50_K": 0.07523448020219803,
+      "level_p90_K": 0.21307185217738148,
+      "level_p99_K": 0.4050869513303039,
+      "level_max_K": 0.6611218899488449,
+      "level_frac_over_0p5_K": 0.002,
+      "shape_mae_K": 0.2870536322479202,
+      "shape_rmse_K": 0.44107015082066026,
+      "dc_share": 0.08111814347377068
+    }
+  ]
+}

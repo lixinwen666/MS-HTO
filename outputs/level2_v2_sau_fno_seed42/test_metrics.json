@@ -1,0 +1,12 @@
+{
+  "arch": "sau_fno",
+  "parameters": 3162447,
+  "checkpoint": "/home/lixinwen/MS-HTO/outputs/level2_v2_sau_fno_seed42/best.pt",
+  "epoch": 153,
+  "stage": "baseline",
+  "scope": "level2",
+  "split": "test",
+  "mae_K": 0.2382346043785413,
+  "rmse_K": 0.4362480200521741,
+  "max_abs_error_K": 10.01153564453125
+}

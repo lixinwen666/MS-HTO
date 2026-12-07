@@ -1,0 +1,31 @@
+{
+  "arch": "fno_unet_parallel",
+  "scope": "level2",
+  "data_directory": "/data/eda/lixinwen/home/MS-HTO-train_data/s2/level2_steady",
+  "device": "cuda",
+  "model": {
+    "arch": "fno_unet_parallel",
+    "in_channels": 3,
+    "fno_width": 48,
+    "fno_modes": 12,
+    "fno_layers": 4,
+    "unet_base_channels": 32,
+    "unet_scales": 3,
+    "zero_init_residual": true
+  },
+  "parameters": 3139138,
+  "training": {
+    "batch_size": 8,
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "lr_scheduler": "cosine",
+    "epochs": 200,
+    "num_workers": 0,
+    "seed": 42,
+    "snapshot_epochs": [
+      100,
+      150,
+      200
+    ]
+  }
+}

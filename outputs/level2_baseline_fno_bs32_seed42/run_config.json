@@ -1,0 +1,26 @@
+{
+  "arch": "fno_full",
+  "scope": "level2",
+  "data_directory": "/home/lixinwen/MS-HTO/train_data/s2/level2_steady",
+  "device": "cuda:0",
+  "model": {
+    "arch": "fno_full",
+    "in_channels": 3,
+    "width": 32,
+    "modes": 20,
+    "layers": 4
+  },
+  "parameters": 3282305,
+  "training": {
+    "batch_size": 32,
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "lr_scheduler": "none",
+    "epochs": 60,
+    "num_workers": 0,
+    "seed": 42,
+    "snapshot_epochs": [
+      30
+    ]
+  }
+}

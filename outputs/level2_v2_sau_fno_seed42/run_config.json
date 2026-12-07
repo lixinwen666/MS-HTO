@@ -1,0 +1,37 @@
+{
+  "arch": "sau_fno",
+  "scope": "level2",
+  "data_directory": "/data/eda/lixinwen/home/MS-HTO-train_data/s2/level2_steady",
+  "device": "cuda",
+  "model": {
+    "arch": "sau_fno",
+    "in_channels": 3,
+    "width": 48,
+    "modes": 12,
+    "fourier_layers": 2,
+    "unet_layers": 2,
+    "bypass_base": 31,
+    "bypass_levels": 3,
+    "projection_layers": 2,
+    "attention_dim": 48,
+    "attention_residual": true,
+    "attention_chunk": 1024,
+    "attention": true,
+    "use_coordinates": true
+  },
+  "parameters": 3162447,
+  "training": {
+    "batch_size": 8,
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "lr_scheduler": "cosine",
+    "epochs": 200,
+    "num_workers": 0,
+    "seed": 42,
+    "snapshot_epochs": [
+      100,
+      150,
+      200
+    ]
+  }
+}

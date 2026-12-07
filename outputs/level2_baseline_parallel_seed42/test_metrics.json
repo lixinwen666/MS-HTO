@@ -1,0 +1,12 @@
+{
+  "arch": "fno_unet_parallel",
+  "parameters": 3151682,
+  "checkpoint": "/home/lixinwen/MS-HTO/outputs/level2_baseline_parallel_seed42/best.pt",
+  "epoch": 59,
+  "stage": "baseline",
+  "scope": "level2",
+  "split": "test",
+  "mae_K": 0.3039992566903432,
+  "rmse_K": 0.46012711878016427,
+  "max_abs_error_K": 9.707550048828125
+}
