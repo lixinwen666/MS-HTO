@@ -31,6 +31,20 @@ S4 同口径 **1.3002 → 1.2314 K（−5.3%）**；S2 的 0.3927 K 已经低于
 诊断脚本与改进路线见 [`docs/s2_model_diagnostics.md`](docs/s2_model_diagnostics.md)
 （`scripts/error_decomposition.py`、`scripts/condition_oracle.py`）。
 
+**但同参数量对照给出了相反方向的证据（实测，`scripts/train_baseline.py`）**：上面这些结论都只在
+「框架内部」成立。补上零分解基线后，一个 **2.94M 的全图 U-Net（单阶段 60 epoch）** 在 S2 test 上
+全面优于 **3.15M 的 MS-HTO**（MAE 0.2531 vs 0.3858 K、RMSE 0.3927 vs 0.6478 K、max abs 8.31 vs 11.01 K，
+连电平项 0.0752 vs 0.1181 也更好），而且 30-epoch 预算下就已经赢。
+**把 MS-HTO 自己加到 60/20/20（Parent 60 epoch，0.3595 / 0.6267 K，§11.15）也只补回 3.3% RMSE，
+差距依然是对手的 1.6 倍**。也就是说 **Parent/Child 粗-细分解在本任务上没有带来精度收益**，
+它换来的是实现复杂度；下一步该做的是「全分辨率卷积主干 + 容量/损失调优」，而不是继续加宽条件通道。
+全分辨率 FNO（3.28M）则只有 0.3814 / 0.6222 K，弱于卷积 U-Net —— 瓶颈是
+「功率图 → 热点位置」的局部空间对应关系，不是谱表达宽度。把两者**并联**（`T = FNO(x) + UNet(x)`，
+3.15M，与 MS-HTO 同参数量）能到 0.3040 / 0.4601 K：比纯 FNO 好 26%，但仍不如纯 U-Net；
+按最有利方式重新分配容量（FNO 16/8/2 + U-Net base 82）也只到 0.2768 / 0.4067 K，
+说明 FNO 的低频先验替代不了 U-Net 被分走的容量。详见
+[`docs/s2_experiment_report.md`](docs/s2_experiment_report.md) §11.13。
+
 ## 数据格式与适用范围
 
 数据适配器实现了 IC-ThermBench 官方 S2–S5 `.mat` 文件约定：
@@ -246,6 +260,33 @@ ms-hto train --data-root train_data/s2 --scope level2 \
 `condition_injection` 会写进 `run_config.json` 与 checkpoint 的 `model_config`；旧 checkpoint（没有该字段）自动回落到
 `bottleneck`，`ms-hto evaluate --checkpoint ...` 不需要额外参数。`ms-hto smoke` 会同时跑两种口径。
 
+#### Child 的算子族（`--refiner-arch {unet,gno}`）
+
+Child 的局部算子可以整体换掉，接口（`refiner(patch, condition) -> residual`）、
+条件注入语义、零初始化约定、Hann 叠接、三阶段流程全部不变：
+
+| 口径 | 算子 | 说明 |
+| --- | --- | --- |
+| `unet`（默认、历史口径） | `PatchRefiner`：3 尺度卷积 U-Net | 每层 3×3 卷积，感受野 = 层数 × 2 像素 |
+| `gno` | `GraphKernelRefiner`：图核网络（GNO） | patch 内 256 个像素当节点，在固定 `(2r+1)²` 邻域图上做「点积核 + softmax 归一化」的消息传递，`--gno-layers`（默认 8）层、`--gno-radius`（默认 1 = 3×3 图） |
+
+```bash
+ms-hto train --config configs/ic_thermbench_s2_gno.json --output outputs/level2_gno_seed42
+# 等价于：--refiner-arch gno --gno-layers 4 --gno-radius 1 （unet_base_channels 复用为 GNO 的通道数）
+```
+
+S2 满量 30/30/20 的对齐 A/B（同一份数据/切分/标准器/优化器/seed，只换 Child 算子）结论：
+**形状项 GNO 赢（形状 RMSE −6.0%、形状 MAE −2.8%、max abs −7.5%），总 MAE 输
+（0.3858 → 0.4261 K，+10.4%），而总 MAE 的回退全部来自 Parent 轨迹偏移（Parent test MAE
+0.4782 → 0.5240 K，单这一项 +9.6%）**。注意两点读法：
+① 电平项 +78.5%（0.1181 → 0.2108）不是 GNO 算子造成的——`level_branch` 下 Child 只出零均值残差，
+   电平由 Parent 的电平头决定（`level_ab_report.py` 的 `level_head_mae_K` 与 `level_mae_K` 逐位相同即为证据）；
+② 单 seed、两轮 Parent 相位不同，9.6% 与同架构重跑的噪声底（3.8%）同量级，
+   所以**这份数据还不能判定「GNO 与 U-Net 谁更好」**，只能说 GNO 在本配置下没有表现出优势。
+详细表格、电平/形状分解与实现细节见 [`docs/s2_gno_child_report.md`](docs/s2_gno_child_report.md)。
+不写 `--refiner-arch` 就是原来的 U-Net，旧 checkpoint 不受影响
+（`model_config` 里不写 `gno_*` 键）。
+
 #### 显式电平分支（`--level-branch`）
 
 目标改写为 `T = level + T_residual`：
@@ -375,6 +416,105 @@ python3 scripts/eval_report.py \
 
 完整实验记录（数据/参数/曲线/消融/误差分析/局限）见 [`docs/s2_experiment_report.md`](docs/s2_experiment_report.md)；
 基线与三阶段消融可用 `python3 scripts/ablation.py --data-root train_data/s2` 复现。
+
+#### 同参数量外部基线（零分解对照，`scripts/train_baseline.py`）
+
+回答「不做粗-细分解、参数量对齐的模型能到什么水平」。三个基线都**一次前向直接** `3 通道功率图 → 1 通道温度场`，
+训练协议（划分/标准器/归一化空间 MSE/AdamW 1e-3/按 val RMSE 选点）与 MS-HTO 的 Child 阶段逐项对齐，
+唯一差别是**只有一个阶段**：
+
+| 基线 | 结构 | 参数量 | S2 test MAE / RMSE K | max abs K |
+| --- | --- | --- | --- | --- |
+| `unet_full` | 全图 3 尺度卷积 U-Net（base 80，`ConvBlock` 与 Child 同构） | 2,944,641 | **0.2531 / 0.3927** | **8.31** |
+| `fno_unet_parallel` | **并行残差**：`T = FNO(x) + UNet(x)`，两路同读原始输入（默认 20/8/4 + base 80） | 3,151,682 | 0.3040 / 0.4601 | 9.71 |
+| `fno_unet_parallel`＋容量再分配 | 同上，FNO 16/8/2（0.066M）+ U-Net base 82 | 3,159,998 | 0.2768 / 0.4067 | 7.10 |
+| `fno_unet_parallel`＋U-Net 拿满 | 同上，FNO 16/8/2 + U-Net base 84（总量 +5%） | 3,312,562 | 0.2810 / 0.4142 | 7.24 |
+| `fno_full` | 全分辨率 FNO（64×64，width 32 / modes 20 / 4 层） | 3,282,305 | 0.3814 / 0.6222 | 11.72 |
+| MS-HTO（U-Net Child + `level_branch`） | Parent 32×32（64→32 均值池化）+ Child 16×16 patch，30/30/20 | 3,150,019 | 0.3858 / 0.6478 | 11.01 |
+| MS-HTO（同配置加到 60/20/20） | 同上，Parent 60 epoch + `none`（§11.15） | 3,150,019 | **0.3595 / 0.6267** | 11.04 |
+| MS-HTO（GNO Child + `level_branch`） | 同上，Child 换图核网络 | 3,219,015 | 0.4261 / 0.6435 | 10.18 |
+
+```bash
+python3 scripts/train_baseline.py --arch unet_full --scope level2 \
+  --data-root train_data/s2 --output outputs/level2_baseline_unet_seed42 \
+  --epochs 60 --snapshot-epochs 30 --batch-size 8
+python3 scripts/train_baseline.py --arch fno_full --scope level2 \
+  --data-root train_data/s2 --output outputs/level2_baseline_fno_seed42 \
+  --epochs 60 --snapshot-epochs 30 --batch-size 8
+# 并行残差：默认 (fno 20/8/4 + unet base 80) → 3,151,682 参数，与 MS-HTO 差 0.05%
+python3 scripts/train_baseline.py --arch fno_unet_parallel --scope level2 \
+  --data-root train_data/s2 --output outputs/level2_baseline_parallel_seed42 \
+  --epochs 60 --snapshot-epochs 30 --batch-size 8
+# SAU-FNO（DAC 2025, arXiv:2510.15968）：U-Net 逐层旁路 + 末端自注意力 → 3,162,447 参数
+python3 scripts/train_baseline.py --arch sau_fno --scope level2 \
+  --data-root train_data/s2 --output outputs/level2_v2_sau_fno_seed42 \
+  --epochs 200 --lr-scheduler cosine --snapshot-epochs 100,150,200 --batch-size 8
+# 消融：去掉自注意力（退化为 U-FNO）→ 3,153,039 参数
+python3 scripts/train_baseline.py --arch sau_fno --no-attention --scope level2 \
+  --data-root train_data/s2 --output outputs/level2_v2_ufno_ablation_seed42 \
+  --epochs 200 --lr-scheduler cosine --snapshot-epochs 100,150,200 --batch-size 8
+
+# 同一张表（`level_ab_report.py` 同时接受 MS-HTO 与基线检查点）
+python3 scripts/level_ab_report.py \
+  --checkpoint outputs/level2_baseline_unet_seed42/best.pt \
+  --checkpoint outputs/level2_ab_level_seed42/best_ms_hto.pt \
+  --scope level2 --split test --json outputs/level2_baseline_vs_mshto.json
+```
+
+**结论（对 MS-HTO 不利，如实记录）**：零分解的全图 U-Net **参数更少（−6.5%）却全面更好**
+（MAE −34.4%、RMSE −39.4%、形状 RMSE −39.4%、max abs 11.01→8.31 K，连 `level_head` 专门负责的
+电平项也输：0.1181→0.0752），而且它在 30-epoch 预算下就已经赢（0.3746 / 0.5314）。
+全分辨率 FNO 则明显弱于卷积 U-Net（谱截断+无局部感受野），说明瓶颈是「功率图→热点」的局部对应关系。
+
+**「MS-HTO 只是没训够」已被排除（新增，`docs/s2_experiment_report.md` §11.15）**：把 MS-HTO 自己
+按 §11.14 的建议加到 **60/20/20**（Parent 60 epoch，其余超参与 seed 全同），测试只到
+**MAE 0.3595 / RMSE 0.6267 K**（−6.8% / −3.3%，收益几乎全在电平项：电平 MAE −13.0%），
+**仍落后 U-Net 1.60 倍**。而且 60 epoch 的 Parent 最优仍在**最后一轮**（0.8399 @ ep59，尾窗 4.03%），
+说明再加 epoch 也只是挤最后几个百分点。同一实验还否掉了两个候选方案：`cosine` 让 MAE 更好
+（0.3506）但 RMSE 更差（0.6520，max abs 11.04→13.12）；`conditional` 阶段的最优出现在**第 1 个
+epoch**（之后 20 轮全平），即条件微调这一段在 S2 上已无增量可学。
+
+**并行残差 `T = FNO(x) + UNet(x)` 的实测（新增）**：参数量 3,151,682，与 MS-HTO 只差 0.05%，
+比 `fno_full` 明显好（RMSE 0.6222→0.4601，−26%），但**仍不如同构的纯 U-Net**（0.4601 vs 0.3927）。
+原因是两个分支的参数被「平分」了：默认配置给 FNO 20/8/4（约 0.21M），而 `unet_full` 的 base 80 需要
+~2.94M 才能压到 0.39 K，并行框架里 U-Net 分支拿不到这么多容量。换言之，把 FNO 作为低频先验**并不能**
+补上 U-Net 被削掉的容量——S2 上真正吃参数的是「功率图→热点」的局部通路。
+
+这个归因已被两个后续实验坐实（`docs/s2_experiment_report.md` §11.13.2）：
+
+- **H1（容量）**：同预算把 FNO 砍到 16/8/2（0.066M）、U-Net 提到 base 82 → RMSE **0.4601→0.4067（−11.6%）**，
+  max abs 9.71→7.10 K；再给到 3,312,562 参数（U-Net base 84，已**超过** `unet_full` 的 80）也只到 0.4142。
+  即**按最有利方式分配后仍比纯 U-Net 差 3.6%，加参数也不再改善**。
+- **H2（初始化）**：同配置关掉 `zero_init_residual` → RMSE **0.4142→0.4829（+16.6%）**，早期还出现
+  val RMSE 2.14 K 的尖峰。零初始化是帮助而不是负担，原读数无需打折扣。
+
+结论：**并行残差不是实现 bug，而是「FNO 的谱先验 ⊂ U-Net 已能表达的函数类」**——它能赢的只有电平项
+（电平 RMSE 0.0696 vs `unet_full` 0.0752、MS-HTO 0.1633），但 S2 的误差 94.9% 在形状项上。
+另外三个单阶段基线在 60 epoch 下尾窗（后 10 epoch）仍有 ~8% 波动、最优 epoch 全落在 49–60
+（`fno_full` 就是第 60 epoch，`unet_full` 第 49、`fno_unet_parallel` 第 59），说明**60 epoch 也没完全收敛**。
+细节与逐项读数见 [`docs/s2_experiment_report.md`](docs/s2_experiment_report.md) §11.13。
+
+**SAU-FNO 复现（新增，DAC 2025, [arXiv:2510.15968](https://arxiv.org/abs/2510.15968)）**：
+这是同赛道（3D-IC 热仿真、64×64 功率图→温度场）最新的「FNO+卷积+注意力」框架，它的答案
+是**不做粗-细分解**，而是把 U-Net 作为 `σ(K+U+W)` 的逐层旁路塞进每个谱层，最后接一个
+空间 softmax + 通道门控的自注意力块。本仓库按论文 Fig. 1 / Eq. 6–11 实现为 `--arch sau_fno`
+（`src/ms_hto/models/sau_fno.py`，3,162,447 参数，`modes=12` 与 Parent 的 5.33 px 带宽对齐），
+并提供 `--no-attention` 消融退化为 U-FNO。论文原版的 `width=32 / [12,12,2]` 远超 3.15M 预算，
+压缩后的口径、论文 5 处未写清之处的处置、以及与 MS-HTO / 其它基线的逐项对照见
+[`docs/sau_fno_reproduction.md`](docs/sau_fno_reproduction.md)。
+
+```bash
+# 复现 S2 上最好的 MS-HTO 数字（60/20/20 + none）：只改预算，其余与 level2_ab_level_seed42 逐项相同
+ms-hto train --scope level2 --data-root train_data/s2 \
+  --output outputs/level2_e60_l20_c20_none_seed42 --device cuda:0 \
+  --coarse-size 32 --width 48 --fno-modes 12 --unet-base-channels 32 \
+  --condition-injection full --level-branch --level-loss-weight 1.0 \
+  --batch-size 8 --seed 42 --epochs-global 60 --epochs-local-pretrain 20 \
+  --epochs-conditional 20 --lr-scheduler none
+ms-hto evaluate --checkpoint outputs/level2_e60_l20_c20_none_seed42/best_ms_hto.pt \
+  --data-root train_data/s2 --scope level2 --split test \
+  --output outputs/level2_e60_l20_c20_none_seed42/test_metrics.json
+```
 
 ### S5 leave-one-case-out few-shot
 
@@ -525,9 +665,19 @@ IC-ThermBench S2–S5 数据采用 CC BY 4.0；再分发或发表结果时应按
 
 ## 当前限制
 
+- **结构优势未被证实（最重要的一条）**：同参数量、同数据、同损失的零分解基线里，
+  2.94M 全图 U-Net 在 S2 test 上全面优于 3.15M 的 MS-HTO（MAE 0.2531 vs 0.3858 K、
+  RMSE 0.3927 vs 0.6478 K）。**这条差距不能用「训练不够」解释**：把 MS-HTO 加到 60/20/20
+  （Parent 最优仍在最后一轮，即仍未收敛）也只到 0.3595 / 0.6267 K，仍是 1.60 倍。
+  因此本项目当前的「Parent 粗解 + Child patch 细化」不是精度来源，
+  而是一层额外的实现复杂度；若要继续推进精度，应转向全分辨率卷积主干（见
+  [`docs/s2_experiment_report.md`](docs/s2_experiment_report.md) §11.13、§11.15）。
 - 仅支持二维、单层 (`Z=1`) 稳态温度场。真实 3D/瞬态建模需要体数据、时间变量和相应模型扩展。
 - 当前 patch 为规则网格滑窗；未使用 TSV、微凸块或界面拓扑图，因此 Child 是局部 U-Net，不是 PI-GNN。
-- 未实现图神经算子（GNO）：网格是固定的 64×64 规则网格，GNO 的优势（非规则几何、mesh-free、跨分辨率迁移）用不上，
-  且实测误差集中在低频（见上），换局部算子收益极小；若将来引入不规则版图或几何泛化再考虑。
+- 图神经算子（GNO）已实现为可选的 Child 算子（`--refiner-arch gno`，见
+  [`docs/s2_gno_child_report.md`](docs/s2_gno_child_report.md)），但实测不划算：网格是固定的
+  64×64 规则网格，GNO 的优势（非规则几何、mesh-free、跨分辨率迁移）用不上，误差又集中在低频
+  （S2 对齐 A/B 里它把形状 RMSE 压低 6.0%，总 MAE 却因为 Parent 轨迹偏移高 10.4%；见上）。
+  若将来引入不规则版图或几何泛化再考虑。
 - S5 的 few-shot 目前只实现了 leave-one-case-out 协议（`ms-hto few-shot`），基于物理方程的残差损失、在线自适应与自动下载仍未包含。
 - 代码和合成冒烟测试可验证实现通路；模型精度必须在取得数据后训练并测试，不能从冒烟测试推断。

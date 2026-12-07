@@ -29,12 +29,21 @@
 | 相对精度 | 温度动态范围中位数 46.8 K → RMSE 约为量程的 3.2%（短程）/ **2.0%**（满量） |
 | 消融收益 | Parent 单独 2.026 K → 加 Refiner 1.400 K（−30.9%）→ 加条件 1.121 K（−19.9%） |
 | 最强基线对比 | 每样本空间均值 10.159 K → 本模型 1.121 K，**9.1×**（满量后 17.2×） |
+| **同参数量外部基线（§11.13）** | 零分解的全图 U-Net（2.94M，单阶段 60 epoch）**反超** MS-HTO 3.15M：**MAE 0.2531 / RMSE 0.3927 K** vs 0.3858 / 0.6478（把 MS-HTO 训到 60/20/20 也只到 0.3595 / 0.6267，§11.15）；全分辨率 FNO（3.28M）0.3814 / 0.6222 略优于 MS-HTO 30/30/20、但不如其 60/20/20 |
 | 热点温度精度 | 54.0% 样本误差 <1 K，83.6% <2 K，几乎无系统偏置（均值 −0.000 K） |
 
 **一句话结论**：Pipeline 完全打通、可复现；短程 6 epoch（3.5 分钟）就在 S2 测试集拿到 1.12 K MAE，
 训满 30/30/20 后降到 **0.59 K（−47%）**，且三阶段设计每一步都有明确增益；再把条件微调阶段的 lr
 改成余弦退火可进一步到 **0.53 K**。6 epoch 时模型处于欠拟合区间（§5.1 判断），训满后转为轻度过拟合
 （train/val ≈ 2.5×，§11.6），但 val 选点保证测试指标不劣化。
+
+**但要如实写进结论的那一条**（§11.13）：以上「每一步都有增益」只在**框架内部**成立。
+补上同参数量的零分解基线后，**一个朴素的 2.94M 全图 U-Net（单阶段 60 epoch）在所有指标上都优于
+3.15M 的 MS-HTO**（MAE 0.2531 vs 0.3858 K、RMSE 0.3927 vs 0.6478 K）。
+这个差距**不能**用「MS-HTO 没训够」解释：把 MS-HTO 自己加到 60/20/20（Parent 60 epoch + `none`，
+最优仍在最后一轮，即仍未收敛）后也只到 **0.3595 / 0.6267 K**（MAE −6.8%、RMSE −3.3%，§11.15），
+**RMSE 仍是对手的 1.60 倍**。
+也就是说，Parent/Child 粗-细分解在 S2 上没有带来结构优势，它是**实现复杂度**而不是**精度来源**。
 
 ## 1. 数据集与任务
 
@@ -254,7 +263,7 @@
 | 4 | 仅 S2、单层（Z=1）、64×64 | 结果不能直接外推到 S3/S4/S5 或多层封装 |
 | 5 | S5 按数据集许可为**留出评估集**（`split_indices` 直接禁止 train/val）；跨 case 的 few-shot 协议见 [`docs/s5_few_shot_report.md`](s5_few_shot_report.md) | 跨 case 绝对精度不可用（23–30 K vs 盲基线 4.99 K），只证明了同 case 插值 |
 | 6 | 无学习率调度、无 AMP、无增强、无梯度裁剪 | lr 调度已补（`--lr-scheduler`，§11.3 A/B）；AMP 与增强仍未做 |
-| 7 | 未与外部基线（纯 UNet、纯 FNO、ResNet、PINN 等）同参数量对比 | 只能证明"三阶段内部有效"，不能证明"优于文献方法" |
+| 7 | 曾缺同参数量外部基线；**已补**（§11.13，2026-12-02）：全分辨率 FNO 与全图 3 尺度 U-Net，同数据/同损失/同选点规则 | 结论对 MS-HTO 不利：**零分解的全图 U-Net（2.94M）在 MAE/RMSE/形状项上反超 3.15M 的 MS-HTO**。仍缺 DeepONet/PINN 一类对照与多种子 |
 | 8 | `--num-workers 0` 逐样本 h5py 读取 | 更大数据集（S4/S5）上可能成为瓶颈，本次已验证 64×64 规模下不是 |
 
 ## 8. 下一步建议（按性价比排序）
@@ -267,7 +276,10 @@
 4. ~~**补跨 level 迁移**：S2 训练 → S3/S4 零样本与少样本微调（S5 只做评估，遵守数据许可）~~ ✅ **已做**：
    S3/S4 满量见 §11.8（0.7173 / 1.3467 K），S5 的 leave-one-case-out few-shot 见
    [`docs/s5_few_shot_report.md`](s5_few_shot_report.md)（跨 case 23–30 K，不如盲基线）。
-5. **同参数量外部基线对比**（纯 UNet 64×64、纯 FNO 全分辨率），用于判定 MS-HTO 的结构优势是否真实。
+5. ~~**同参数量外部基线对比**（纯 UNet 64×64、纯 FNO 全分辨率），用于判定 MS-HTO 的结构优势是否真实。~~
+   ✅ **已做**（§11.13）：结论是**结构优势不成立** —— 全图 U-Net 2.94M 反超 MS-HTO 3.15M
+   （MAE 0.3746 vs 0.3858 K、RMSE 0.5314 vs 0.6478 K）。下一步应是把「Parent 粗解」改成
+   「全分辨率卷积主干」，或直接以全图 U-Net 作为新基线继续做容量/损失改进。
 6. **工程侧**：把 `eval_report.py` 接入训练结束自动调用；修 `load_checkpoint` 不支持 `best_global.pt` 的问题（见 §10）。
 
 ## 9. 复现步骤与产物清单
@@ -333,6 +345,13 @@ python3 scripts/ablation.py --data-root train_data/s2 --scope level2 --split tes
    README 已分别注明，避免混用。
 5. README 的"耗时参考"一节已按实测值重写（短程：global ~8 s/epoch、local ~46 s、cond ~47 s；
    满量 30/30/20 单卡独占约 41 分钟，两卡并行时单 epoch 慢约 20%；`num_workers` 无效、单卡不并行）。
+6. **`scripts/ablation.py` 的 A 行（只有 Parent）在 `level_branch=True` 的检查点上直接抛异常 —— 已修复**：
+   旧代码自己 `MSHTO(**model_config)` + `parent.load_state_dict()`，漏了
+   `configure_model_level(model, standardizer)`，于是 `predict_parent` 在 `_compose_level`
+   里报 `RuntimeError: level_branch model needs level statistics`。现在抽成
+   `build_parent_only(parent_state, standardizer, device)`，与 `load_checkpoint` 走同一条注入路径；
+   回归测试 `tests/test_diagnostics_scripts.py::test_ablation_parent_only_honours_level_branch`
+   断言「单独重建的 Parent」与「完整模型里的 Parent」输出逐位相同。
 
 ## 11. 满量训练与多 level 核查（2026-11-25 补跑）
 
@@ -652,6 +671,14 @@ MAE 从 29.49 → 13.40 K，说明模型主要丢掉的是「这个 case 在哪�
 （现在只在 4×4 bottleneck 用一个零初始化 1×1 conv 注入），而不是替换 Child 的算子族。**
 GNO 在本数据集（固定 64×64 规则网格）既拿不到它的优势场景，也对不上误差所在的频段。
 
+> 2026-11-30 补：上面这条是**推断**，现在有了实测——把 Child 真的换成图核网络
+> （`--refiner-arch gno`，`configs/ic_thermbench_s2_gno.json`）跑满 30/30/20，
+> 同一 test 集、同一标准器、同 seed 的对齐 A/B：测试 MAE **0.3858 → 0.4261 K（+10.4%）**、
+> RMSE **0.6478 → 0.6435 K（−0.7%）**。分解开来是「**形状项 −6.0%（GNO 赢）、电平项 +78.5%
+> （Parent 轨迹偏移，GNO 的 Parent test MAE 0.4782 → 0.5240 K）**」，所以 §11.10 的判断成立：
+> 瓶颈在 Parent，不在 Child 的算子族。完整表格见
+> [`docs/s2_gno_child_report.md`](s2_gno_child_report.md)。
+
 ### 11.11 P0'：把条件注入从 bottleneck 扩到全尺度（2026-11-26 补充）
 
 §11.10 的结论是「加宽注入路径」，这一节把它做成开关并量化成本。新增 `ConditionInjection`
@@ -739,4 +766,406 @@ GNO 在本数据集（固定 64×64 规则网格）既拿不到它的优势场�
 `test_default_config_selects_full_condition_injection`。
 
 
+
+### 11.12 同参数量对照：3.15M（U-Net Child）vs 3.22M（GNO Child）（2026-12-02 补充）
+
+「同参数量下别的方法怎么样」这个问题，本轮能回答的只有**框架内部**：两个 3.2M 档的模型
+（同一份 S2 数据、同一 30/30/20 协议、同 `--level-branch`、同一 seed 42）在**同一个测试集**
+上重跑 `scripts/ablation.py`（本次修复了 A 行，见 §10 第 6 条），把「基线 → Parent → +Child →
++条件」四段全部摊开：
+
+| 变体 | 参数量 | MAE K | RMSE K | max abs K |
+| --- | --- | --- | --- | --- |
+| baseline：常数场（split 均值） | — | 16.586 | 19.808 | 63.68 |
+| baseline：每样本空间均值 | — | 10.159 | 12.674 | 43.22 |
+| A. Parent only（U-Net 这一轮的 Parent） | 2,668,706 | 0.478 | 0.772 | 12.50 |
+| A. Parent only（GNO 这一轮的 Parent） | 2,668,706 | 0.524 | 0.815 | 13.71 |
+| B. Parent + Child（无条件）· U-Net | 3,150,019 | 0.390 | 0.656 | 11.32 |
+| B. Parent + Child（无条件）· GNO | 3,219,015 | 0.459 | 0.713 | 12.92 |
+| C. 完整（+Parent 条件）· U-Net + `level_branch` | 3,150,019 | **0.386** | 0.648 | 11.01 |
+| C. 完整（+Parent 条件）· GNO + `level_branch` | 3,219,015 | 0.426 | **0.643** | **10.18** |
+
+（参数量按 `sum(p.numel())` 实算，cfloat 记 1，与 §2 同口径；两轮 Parent 都是
+`width=48 / modes=12 / coarse_size=32` 再加 `level_head` 的 2,401，Child 分别是
+481,313（U-Net，`full` 注入）与 550,309（GNO，C=128/L=4/R=1）。）
+
+读数：
+
+1. **同参数量下，C 行的差（+10.4% MAE）几乎全部由各自 A 行的差（+9.6%）带过来**：
+   Child 相对自己 Parent 的增益是 −18.4%（U-Net 0.478→0.390）与 −12.4%（GNO 0.524→0.459），
+   再叠加条件后是 −1.0% / −7.1%。也就是说**这一档参数里，换算子带来的差别小于换 Parent 带来的差别**。
+2. GNO 的 RMSE（0.643 vs 0.648）与 max abs（10.18 vs 11.01 K）反而更好，MAE 差在电平项
+   （`level_head_mae == level_mae`，见 `docs/s2_gno_child_report.md` §5）——「形状赢、电平输」
+   在消融表里也能看到：GNO 的 ②→③ 增益（−7.1%）明显大于 U-Net（−1.0%）。
+3. 两轮 A 行不同（0.478 vs 0.524）是 **Parent 相位 RNG 消耗差异导致 DataLoader shuffle 不同**
+   （`docs/s2_gno_child_report.md` §8），因此比较 B/C 必须同时看各自的 A 行，不能跨轮直接相减。
+4. 外部同参数量基线当时还是空白 —— 已在 **§11.13** 补上，结论是**零分解的全图 U-Net 反超**。
+
+### 11.13 同参数量外部基线（零分解）：全图 U-Net 反超 MS-HTO（2026-12-02 补充）
+
+§7 第 7 条从第一版就挂着「没和外部基线同参数量比较」。本轮把它补上：
+
+- 模型 [`src/ms_hto/models/baselines.py`](../src/ms_hto/models/baselines.py)
+- 单阶段训练 [`src/ms_hto/baselines.py`](../src/ms_hto/baselines.py)
+- CLI [`scripts/train_baseline.py`](../scripts/train_baseline.py)
+
+两个基线都**不做任何粗-细分解**：一次前向直接 `3 通道功率图 → 1 通道温度场`。
+
+| 基线 | 结构 | 参数量 | 与 MS-HTO 的关系 |
+| --- | --- | --- | --- |
+| `fno_full` | 全分辨率 FNO：64×64 上直接做谱卷积，width 32 / modes 20 / 4 层 | 3,282,305（+4.2%） | Parent 的算子搬到全分辨率，模态数放大 3.3× |
+| `unet_full` | 全图 3 尺度卷积 U-Net：base 80，`ConvBlock` 与 Child 同构 | 2,944,641（−6.5%） | Child 的算子铺满全图，去掉 patch 与 Parent |
+
+协议与 Child 阶段逐项对齐：同一 train/val/test 划分、同一份 `compute_standardizer` 统计、
+同一个归一化空间 MSE、`AdamW(1e-3, 1e-4)`、`batch_size=8`、每个 epoch 在 val（1200 样本）
+上算 K 单位指标并按 val RMSE 留最优。**唯一的差别是只有一个训练阶段**，也没有 Parent 条件。
+
+**S2 test（3000 样本）统一重跑 `scripts/level_ab_report.py`**（`outputs/level2_baseline_vs_mshto.json`）：
+
+| 模型 | 参数量 | epoch 预算 | MAE K | RMSE K | 电平 MAE | 电平 RMSE | 形状 RMSE | max abs K |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| MS-HTO（U-Net Child + `level_branch`） | 3,150,019 | 30/30/20（Child 50 pass） | 0.3858 | 0.6478 | 0.1181 | 0.1633 | 0.6269 | 11.01 |
+| **MS-HTO（同配置加到 60/20/20，§11.15）** | 3,150,019 | **60/20/20（Child 40 pass）** | **0.3595** | **0.6267** | **0.1027** | **0.1398** | **0.6110** | 11.04 |
+| MS-HTO（GNO Child + `level_branch`） | 3,219,015 | 30/30/20 | 0.4261 | 0.6435 | 0.2108 | 0.2587 | 0.5892 | 10.18 |
+| **`unet_full`（全图 U-Net）** | **2,944,641** | **60（单阶段）** | **0.2531** | **0.3927** | **0.0752** | **0.1002** | **0.3797** | **8.31** |
+| `fno_full`（全分辨率 FNO） | 3,282,305 | 60（单阶段） | 0.3814 | 0.6222 | 0.1226 | 0.1685 | 0.5990 | 11.72 |
+
+同一条 30-epoch 预算下的读数（`epoch030.pt` 快照，`outputs/level2_baseline_snapshot30_vs_mshto.json`）：
+
+| 模型 | batch | MAE K | RMSE K | 电平 MAE | 形状 RMSE |
+| --- | --- | --- | --- | --- | --- |
+| `unet_full` | 8 | 0.3746 | 0.5314 | 0.1606 | 0.4896 |
+| `fno_full` | 8 | 0.5373 | 0.7838 | 0.2566 | 0.7030 |
+| `unet_full` | 32 | 0.5792 | 0.7970 | 0.1486 | 0.7712 |
+| `fno_full` | 32 | 0.6553 | 0.9724 | 0.3240 | 0.8557 |
+
+读数：
+
+1. **零分解的全图 U-Net 在每一项上都赢 MS-HTO**：MAE −34.4%（0.3858→0.2531）、
+   RMSE −39.4%（0.6478→0.3927）、形状 RMSE −39.4%（0.6269→0.3797）、max abs 11.01→8.31 K，
+   **连专门做电平的 `level_head` 那一项也输**（电平 MAE 0.1181 → 0.0752）。
+   而且它**参数更少**（2.94M vs 3.15M），30-epoch 预算下就已经赢（0.3746 / 0.5314）。
+2. 所以 **「粗-细分解带来结构优势」这句话在本任务上不成立**。§11.10 的归因（Child 才是干活的那个、
+   Parent 只是误差来源）在这里得到闭合验证：把 Child 的算子铺满全图、把 Parent 整个删掉，反而更好。
+   Parent 的 16×16 粗解在 64×64 上是**信息瓶颈**，不是有用的归纳偏置。
+3. **全分辨率 FNO 明显更差**（0.3814 / 0.6222，30-epoch 时 0.5373 / 0.7838）。把谱算子搬到 64×64、
+   modes 从 6 放大到 20，只把 MAE 从 Parent 的 0.478 拉到 0.381，仍显著差于同参数量的卷积 U-Net。
+   结合 §5.4 / §11.10 的频率分析（误差功率 87.7% 在 `k<=4`，误差是**低频偏置**而不是高频细节），
+   可以判定：缺的不是「更宽的谱表达」，而是「功率图 → 热点位置」的**局部空间对应关系**，
+   而这正是卷积的强项。
+4. `batch=32`（未同步放大 lr）两个基线都明显变差（0.5792 / 0.6553），说明 lr 与 batch 需要同调；
+   主表统一用 `batch=8`（与 Parent 阶段、与 MS-HTO 的 `batch_size` 一致）。
+   这两个 bs32 run 在 epoch 39 / 34 被人为停止（GPU 让给主表），因此只引用它们的 **epoch030.pt**
+   快照；目录里的 `best.pt` 是"截至停止时最优"，不要当成 60-epoch 结果引用。
+5. 两个基线都**没有做 lr 调优**（固定 1e-3，与 MS-HTO 主实验同参），U-Net 在 epoch 49 取到 val 最优后
+   仍有波动 —— 也就是说这个结论是「未调优的基线已经赢」，差距不是靠调参得来的。
+
+复现：
+
+```bash
+python3 scripts/train_baseline.py --arch unet_full --scope level2 \
+  --data-root train_data/s2 --output outputs/level2_baseline_unet_seed42 \
+  --epochs 60 --snapshot-epochs 30 --batch-size 8
+python3 scripts/train_baseline.py --arch fno_full --scope level2 \
+  --data-root train_data/s2 --output outputs/level2_baseline_fno_seed42 \
+  --epochs 60 --snapshot-epochs 30 --batch-size 8
+python3 scripts/level_ab_report.py \
+  --checkpoint outputs/level2_ab_level_seed42/best_ms_hto.pt \
+  --checkpoint outputs/level2_gno_seed42/best_ms_hto.pt \
+  --checkpoint outputs/level2_baseline_unet_seed42/best.pt \
+  --checkpoint outputs/level2_baseline_fno_seed42/best.pt \
+  --scope level2 --split test --json outputs/level2_baseline_vs_mshto.json
+```
+
+单卡耗时：`unet_full` 56.5 s/epoch、`fno_full` 47.2 s/epoch（batch 8，含每 epoch 的 val 评估约
+再加 2–3 s），60 epoch ≈ 57 / 48 分钟，与 MS-HTO 满量 30/30/20 的 49.6 分钟同量级。
+
+**局限**：单种子；只比了 S2；`unet_full` 没有做容量扫描（2.94M 是刻意对齐 3.15M 的点）；
+基线只用了 MSE（没有 `level_branch` 那种显式分解损失，所以它的电平项误差是「顺带」学出来的）。
+即便如此，方向是清楚的：**下一步的投入应该放在「全分辨率卷积主干 + 更细的容量/损失调优」，
+而不是继续维护 Parent/Child 分解**。
+
+#### 11.13.1 并行残差框架 `T = FNO(x) + UNet(x)`（2026-12-03 补充）
+
+§11.13 说明「谱表达」与「局部卷积」各有所短，于是直接验证最朴素的融合：**两个分支并联、同读原始输入**，
+`T = FNO(x) + UNet(x)`；与 MS-HTO 的「FNO Parent → U-Net Child」串联不同，两路互不看对方输出。
+
+- 实现：[`ParallelFNOUNet`](../src/ms_hto/models/baselines.py)，`BASELINE_ARCHITECTURES` 第三项
+- 默认配置（刻意对齐 3.15M）：FNO `width 20 / modes 8 / 4 层` + 全图 U-Net `base 80 / 3 尺度`
+- `zero_init_residual=True`：把 U-Net 的 1×1 输出头零初始化，**初始模型严格等于纯 FNO**，
+  残差分支从 0 开始学（与 `PatchRefiner.residual_head` 同一约定，有单测覆盖）
+- 参数量 **3,151,682**，与 MS-HTO 的 3,150,019 差 **+0.05%**
+
+同协议（60 epoch、batch 8、`AdamW(1e-3,1e-4)`、按 val RMSE 选点、seed 42）：
+
+| 模型 | 参数量 | MAE K | RMSE K | 电平 MAE | 电平 RMSE | 形状 RMSE | max abs K |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `unet_full` | 2,944,641 | **0.2531** | **0.3927** | **0.0752** | **0.1002** | **0.3797** | **8.31** |
+| `fno_unet_parallel` | 3,151,682 | 0.3040 | 0.4601 | 0.0988 | 0.1310 | 0.4411 | 9.71 |
+| MS-HTO（U-Net Child + `level_branch`） | 3,150,019 | 0.3858 | 0.6478 | 0.1181 | 0.1633 | 0.6269 | 11.01 |
+| `fno_full` | 3,282,305 | 0.3814 | 0.6222 | 0.1226 | 0.1685 | 0.5990 | 11.72 |
+
+读数（`outputs/level2_baseline_parallel_report.json`、`outputs/level2_baseline_parallel_seed42/`）：
+
+1. **并联有效，但只到「中间水位」**：相对纯 FNO，RMSE 0.6222→0.4601（**−26.0%**）、形状 RMSE
+   0.5990→0.4411（−26.4%）；相对 MS-HTO 全项更好（RMSE −29.0%、电平 MAE 0.1181→0.0988）。
+   但**仍全面不如同构的纯 U-Net**（RMSE +17.2%、形状 RMSE +16.2%）。
+2. **原因是容量被平分**：FNO(20/8/4) 只占 ~0.21M，剩下 ~2.94M 才给 U-Net——正好等于 `unet_full` 的总量，
+   但 `unet_full` 的全部 2.94M 都在「功率图→热点」这条通路上；并行框架里 FNO 分走了预算却不提供该能力。
+   电平项能赢 MS-HTO（0.0988 vs 0.1181）也印证 FNO 的全局谱卷积确实在**低频/电平**上有用，
+   但它补不上高频局部对应的容量缺口。
+3. **收敛**：val RMSE 30 epoch 时 0.6133、60 epoch 最优 0.5063（epoch 59），**后 30 epoch 又降 17.4%**，
+   尾 10 epoch 相对波动 8.08%。同为 60 epoch 的 `fno_full` / `unet_full` 分别是 8.59% / 7.99%，
+   且三者最优 epoch 都在 49–60（`fno_full` 取在第 60 epoch，即仍未到顶）——**60 epoch 也不够**。
+   说明若要走这条路线，`--epochs` 应显著大于 60 并配 `cosine`，或先给 U-Net 分支加容量
+   （`unet_base_channels=96` 起）再谈融合；单纯加大 FNO 分支无益。
+
+```bash
+python3 scripts/train_baseline.py --arch fno_unet_parallel --scope level2 \
+  --data-root train_data/s2 --output outputs/level2_baseline_parallel_seed42 \
+  --epochs 60 --snapshot-epochs 30 --batch-size 8 --seed 42
+```
+
+#### 11.13.2 并行残差的容量再分配：把预算还给 U-Net（2026-12-03 补充）
+
+§11.13.1 把劣势归因于「容量被平分」，但这个解释必须先证伪两个混淆因素，否则
+「融合无用」只能是猜测：
+
+- **H1（容量）**：给 U-Net 更多容量、只给 FNO 极小分支，劣势是否消失？
+- **H2（初始化）**：`zero_init_residual=True` 让 U-Net 分支从 0 起步，是不是拖慢了它？
+
+四个 60-epoch run（同协议、seed 42、`--lr-scheduler none`，全部在 `outputs/` 下）：
+
+| run | FNO 分支 | U-Net base | 参数量 | MAE K | RMSE K | 电平 MAE | 形状 RMSE | max abs K |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `level2_baseline_parallel_seed42`（§11.13.1 原配置） | 20/8/4（0.207M） | 80 | 3,151,682 | 0.3040 | 0.4601 | 0.0988 | 0.4411 | 9.71 |
+| `level2_parallel_rebal_seed42`（H1：同预算再分配） | 16/8/2（0.066M） | 82 | 3,159,998 | **0.2768** | **0.4067** | **0.0696** | **0.3962** | **7.10** |
+| `level2_parallel_plus5pct_seed42`（H1 加强：U-Net 拿满） | 16/8/2（0.066M） | 84 | 3,312,562 | 0.2810 | 0.4142 | 0.0724 | 0.4023 | 7.24 |
+| `level2_parallel_nozeroinit_seed42`（H2：关掉零初始化） | 16/8/2（0.066M） | 84 | 3,312,562 | 0.3359 | 0.4829 | 0.0847 | 0.4705 | 9.31 |
+| `unet_full`（纯 U-Net 上界） | — | 80 | 2,944,641 | 0.2531 | 0.3927 | 0.0752 | 0.3797 | 8.31 |
+
+读数（`outputs/level2_parallel_rebalance_report.json`）：
+
+1. **H1 成立但只能补掉大部分缺口**：同预算把 FNO 从 0.207M 砍到 0.066M、U-Net 从 base 80 提到 82，
+   RMSE 0.4601→**0.4067（−11.6%）**、MAE −8.9%、max abs 9.71→7.10 K。这确认了 §11.13.1 的归因，
+   但也说明**即使按最有利的方式分配，并行残差仍输给纯 U-Net（+3.6% RMSE）**。
+2. **再给预算也没用**：把总量加到 3,312,562（比 `unet_full` 多 12.5%，U-Net 分支 base 84 已**大于**
+   `unet_full` 的 80），RMSE 仍 0.4142——**没有比 base 82 更好**。也就是说 FNO 分支不是「容量不够」，
+   而是**在 U-Net 已经覆盖的函数空间里重复支付**：它能贡献的只剩电平项，而电平项（0.0696）纯 U-Net
+   本来就能做到 0.0752，残差融合没有新增可达区域。
+3. **H2 被证伪**：同样 3,312,562 参数，关掉零初始化反而 **RMSE 0.4142→0.4829（+16.6%）**，
+   且训练早期出现 val RMSE 2.14 K 的尖峰（`history.csv` 第 25 epoch）。零初始化是**帮助**而非负担，
+   §11.13.1 的读数不需要打折扣。
+4. **容量解释与「谱先验有用」并不矛盾**：并行残差的电平 RMSE 0.0696 优于 MS-HTO 的 0.1633 与
+   `fno_full` 的 0.1685，说明 FNO 的全局谱卷积确实擅长低频；但 S2 上 59.1% 的信号能量在电平、
+   而**误差的 94.9% 在形状项**（0.3962²/0.4067²），融合把钱花在了已经够用的那一半。
+
+结论：并行残差路线在 S2 上**到此为止**——不是实现 bug（单测覆盖输出相加、零初始化、配置往返），
+而是「FNO 的谱先验 ⊂ U-Net 已能表达的函数类」；要继续挖融合收益，得换成 U-Net 表达不了的
+结构先验（例如直接在物理算子层面耦合，而不是输出场相加）。
+
+```bash
+# H1：同预算再分配
+python3 scripts/train_baseline.py --arch fno_unet_parallel --scope level2 \
+  --data-root train_data/s2 --output outputs/level2_parallel_rebal_seed42 \
+  --epochs 60 --snapshot-epochs 30 --batch-size 8 --seed 42 \
+  --width 16 --modes 8 --layers 2 --base-channels 82
+# H1 加强：总量 +5%，U-Net base 84 拿满（关掉零初始化即为 H2 对照组，见 /tmp 脚本写法）
+python3 scripts/train_baseline.py --arch fno_unet_parallel --scope level2 \
+  --data-root train_data/s2 --output outputs/level2_parallel_plus5pct_seed42 \
+  --epochs 60 --snapshot-epochs 30 --batch-size 8 --seed 42 \
+  --width 16 --modes 8 --layers 2 --base-channels 84
+```
+
+### 11.14 30/30/20 到底收敛了吗？（2026-12-03 核查）
+
+在继续加模型之前先回头查账：**现有 `outputs/` 里的满量 30/30/20 run，各阶段是否真的收敛？**
+做法是对每个 run 的 `history.csv` 逐 stage 统计三个量——最优 epoch 位置、尾窗（最后 25% epoch）
+的相对跨度 `(max−min)/min`、以及「最后一 epoch 相对尾窗均值的变化」。
+
+| stage | 预算 | 最优 epoch 分布 | 尾窗相对跨度 | 判定 |
+| --- | --- | --- | --- | --- |
+| `global`（Parent 单独预训练） | 30 | **全部落在 27–30/30** | 3.5% – 25.9%（`cosine` 例外：0.31%） | **未收敛**，且部分 unstable |
+| `local_pretrain`（Child 预训练） | 30 | 9–27/30 | 0.44% – 1.45% | **已收敛**（个别 run 尾部轻微过拟合） |
+| `conditional`（条件分支） | 20 | 12–20/20 | 0.10% – 1.46% | **已收敛**，后段基本平坦 |
+
+关键读数：
+
+1. **Parent（`global`）是唯一的短板**：13 个 run 里最优 val RMSE 无一例外出现在**最后 4 个 epoch（27–30/30）**，
+   即 30 epoch 时模型仍在下降。尾窗跨度普遍 3.5%–9%，`level4_ab_level_seed42` 甚至到 **25.9%**
+   （best 1.7069 @ ep27，最后一 epoch 反弹到 2.2065，`lastN_gain = −14.35%`）。
+   这说明 **Parent 的 30 epoch 既不够、也不稳**，而 Parent 的误差会作为条件传进 Child。
+2. **`local_pretrain` 已经收敛**，尾窗跨度全都 < 1.5%，最优 epoch 中位数在 17–24；继续训练收益很小，
+   部分 run 末尾轻微上翘（`lastN_gain` 为负），是过拟合而非欠拟合。
+3. **`conditional` 已经收敛**（尾窗 ≤ 1.5%，且 `conditional` 的 best 常在第 20 epoch，
+   但相对尾窗均值只再涨 0.1–0.8%），继续加 epoch 的边际收益 < 1%。
+4. **`cosine` 能显著压平 Parent 的尾巴**：`level2_full30_cosine` 的 `global` 尾窗跨度只有 **0.31%**
+   （`none` / `hybrid` 同配置是 7.3%），代价是 best 出现在第 30 epoch——即「还在降但降得很有规律」。
+5. 外部佐证（三个单阶段基线，60 epoch）：`fno_unet_parallel` 从 30 → 60 epoch，val RMSE
+   0.6133 → 0.5063（**−17.4%**），而 60 epoch 尾 10 epoch 仍有 **8.08%** 波动；`fno_full` 8.59%
+   （最优就在**第 60 epoch**）、`unet_full` 7.99%（最优第 49）。即 **30 epoch 明显偏短，60 epoch
+   也未见顶**——这与 Parent 30 epoch 未收敛是同一个现象：S2 上 1e-3 固定 lr 的收敛速度就是这么慢。
+
+**结论与建议（不改现有结论的前提）**：
+
+- 已发布的 30/30/20 数字应标注为「**Parent 未完全收敛下的结果**」，而不是「充分训练后的上限」；
+  但 Child 与条件阶段已收敛，所以「Child 不是瓶颈、Parent 是」的定性和 §11.10/§11.13 的结论**不受影响**——
+  因为即使给 Parent 更多 epoch，§11.13 里全图 U-Net 的优势来源（去掉分解）依然成立。
+- 若要把 S2 的绝对指标再压一档：Child 可以缩到 ~20/12，因为 `local_pretrain`/`conditional` 早就收敛，
+  多给的 epoch 只是过拟合预算。Parent 该给多少 epoch、`cosine` 到底值不值，**已在 §11.15 实测并修正**：
+  60 epoch + `none` 最好，`cosine` 只压平曲线不降 RMSE。
+
+### 11.15 把建议落地：60/20/20 实测（2026-12-03 补充）
+
+§11.14 的建议必须自己先验证一遍，否则「Parent 没训够」会变成一句万能的托辞。做法是**只改预算**：
+模型/超参/数据/seed 与 `outputs/level2_ab_level_seed42` 逐项相同（`coarse 32 / width 48 / modes 12 /
+`condition_injection=full` / `level_branch` / λ=1 / batch 8 / AdamW(1e-3, 1e-4) / seed 42），
+只把 30/30/20 换成 **60/20/20**，并同时跑 `none` 与 `cosine` 两条 lr 轨迹：
+
+```bash
+ms-hto train --scope level2 --data-root train_data/s2 \
+  --output outputs/level2_e60_l20_c20_none_seed42 --device cuda:0 \
+  --coarse-size 32 --width 48 --fno-modes 12 --unet-base-channels 32 \
+  --condition-injection full --level-branch --level-loss-weight 1.0 \
+  --batch-size 8 --seed 42 --epochs-global 60 --epochs-local-pretrain 20 \
+  --epochs-conditional 20 --lr-scheduler none        # 另一条：--lr-scheduler cosine
+```
+
+**S2 test（3000 样本，`outputs/level2_e60_vs_30_report.json`）**：
+
+| 预算 / lr | 参数量 | MAE K | RMSE K | 电平 MAE | 电平 RMSE | 形状 RMSE | max abs K | 相对 30/30/20 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 30/30/20 `none`（已发布） | 3,150,019 | 0.3858 | 0.6478 | 0.1181 | 0.1633 | 0.6269 | **11.01** | — |
+| **60/20/20 `none`** | 3,150,019 | **0.3595** | **0.6267** | **0.1027** | **0.1398** | **0.6110** | 11.04 | **MAE −6.8% / RMSE −3.3%** |
+| 60/20/20 `cosine` | 3,150,019 | 0.3506 | 0.6520 | 0.0943 | 0.1570 | 0.6328 | 13.12 | MAE −9.1% / RMSE **+0.6%** |
+
+分阶段收敛读数（`history.csv`，尾窗 = 最后 25% epoch 的相对跨度）：
+
+| 预算 / lr | `global` best | 尾窗 | `local_pretrain` best | 尾窗 | `conditional` best | 尾窗 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 30/30/20 `none` | 0.8981 @ 29/30 | 6.66% | 0.7691 @ 27/30 | 1.32% | 0.7599 @ 15/20 | 0.93% |
+| 60/20/20 `none` | **0.8399 @ 59/60** | 4.03% | **0.7434 @ 10/20** | 0.90% | 0.7356 @ **1**/20 | 0.77% |
+| 60/20/20 `cosine` | 0.8710 @ 50/60 | **0.78%** | 0.7803 @ 17/20 | 0.20% | 0.7761 @ 20/20 | 0.17% |
+
+读数：
+
+1. **加 epoch 确实有效，但只有 −3.3% RMSE**：Parent 从 0.8981 → 0.8399（−6.5%）带动
+   `local_pretrain` 0.7691 → 0.7434（−3.3%）、最终 val 0.7666 → 0.7366；测试端 MAE −6.8%、RMSE −3.3%。
+   收益主要落在**电平项**（电平 MAE −13.0%、电平 RMSE −14.4%），形状项只 −2.5%——
+   与 §11.10「Parent 的误差主要是低频/电平」完全一致。
+2. **60 epoch 的 Parent 仍未收敛**：`none` 的最优 epoch 是 **59/60**（不是某个中间点），尾窗还有 4.03%。
+   即「Parent 该给更多 epoch」这个判断是对的，但**边际收益很薄**——翻倍的 Parent 预算只换来 3% 的端到端 RMSE。
+   这也把 §11.13 的结论彻底钉住：哪怕 Parent 训到收敛，MS-HTO 仍落后 `unet_full`（0.6267 vs 0.3927，**1.60×**）。
+3. **`cosine` 不该用于这一段**：它确实把尾窗从 4.03% 压到 0.78%（§11.14 的观察可复现），
+   MAE 也更好（0.3506），但 **RMSE 反而变差（0.6520 vs 0.6267）、max abs 从 11.04 涨到 13.12**。
+   lr 退到 5% 以后少量大误差样本不再被压，`RMSE` 对尾部敏感，于是「曲线更平滑」≠「指标更好」。
+   而且 `local_pretrain` 在 `cosine` 下已经**明显变差**（0.7803 vs 0.7434）：patch 级预训练只跑 20 epoch，
+   过早退火等于没训够。
+4. **条件阶段几乎没有贡献**：`none` 下 `conditional` 的 best 出现在 **第 1 个 epoch**（0.7356），
+   之后 20 个 epoch 都在 0.7356–0.7474 之间平着走。这不是「收敛」，而是**这一段没有可学的增量**——
+   Parent 变好、Child 预训练变好之后，条件微调能做的只剩噪声。这解释了为什么「加 Child epoch」从来没
+   带来过收益（§11.14 第 2/3 条），也说明**该改的是结构，不是预算**。
+5. **代价**：单卡 60/20/20 约 **55–60 分钟**（Parent 60×~10 s + Child 40×~50 s，与 30/30/20 的 49.6 分钟同量级），
+   只为 3.3% 的 RMSE。要复现 S2 的最好 MS-HTO 数字，用这条命令而不是默认配置。
+
+**给后续实验的修正建议**（替代 §11.14 末尾那条）：
+
+- 想在 S2 上压绝对值：`--epochs-global 60 --lr-scheduler none`，Child 保持 20/20 即可（再少也行）；
+  **不要**对 Child 阶段用 `cosine`，也别指望条件阶段能救。
+- 想验证「分解本身有没有用」：不必再靠加 epoch，因为 §11.13 的 2.94M 全图 U-Net 在同样甚至更少预算下
+  已经赢了 1.6 倍；下一步该做的是把 Parent 的「电平预测」直接交给一个全分辨率卷积主干（去掉 patch 分解）。
+
+
+
+### 11.16 Parent 再加到 100 epoch：收益基本耗尽（2026-12-04 补充）
+
+§11.15 的结论是「60 epoch 的 Parent 仍在降，但只换来 −3.3% RMSE」。自然的追问是**再翻一倍会不会有事**。
+做法照旧只改一个量：把 `--epochs-global` 从 60 提到 **100**（Child 保持 20/20），其余（`coarse 32 /
+width 48 / modes 12 / condition_injection=full / level_branch / λ=1 / batch 8 / AdamW(1e-3,1e-4) /
+seed 42`）逐项不变，`none` 与 `cosine` 各跑一条。
+
+```bash
+ms-hto train --scope level2 --data-root train_data/s2 \
+  --output outputs/level2_e100_l20_c20_none_seed42 --device cuda:0 \
+  --coarse-size 32 --width 48 --fno-modes 12 --unet-base-channels 32 \
+  --condition-injection full --level-branch --level-loss-weight 1.0 \
+  --batch-size 8 --seed 42 --epochs-global 100 --epochs-local-pretrain 20 \
+  --epochs-conditional 20 --lr-scheduler none        # 另一条：--lr-scheduler cosine
+```
+
+**可复现性先过关**：因为 seed 与全部超参不变，100 ep run 的 Parent 前 60 个 epoch 应与 60 ep run
+**逐位相同**。实测 `max |val_rmse(60ep,ep≤60) − val_rmse(100ep,ep≤60)| = 0.0 K`（60/60 个 epoch 完全重合），
+所以下面两条曲线的差别只来自「多出的 40 个 epoch」。
+
+**Parent 阶段（`global`，val RMSE K）**：
+
+| 预算 / lr | best | 出现位置 | 尾窗跨度 | 最后 10 轮最优 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| 30/30/20 `none` | 0.8981 | ep 29/30 | 6.66% | — | 最优在倒数第二轮 |
+| 60/20/20 `none` | 0.8399 | ep 59/60 | 4.03% | 0.8399 | 最优在倒数第二轮 |
+| **100/20/20 `none`** | **0.8246** | **ep 98/100** | 6.58% | 0.8246 | 最优仍在倒数第三轮 |
+| 60/20/20 `cosine` | 0.8710 | ep 50/60 | 0.78% | — | 曲线平但更高 |
+| 100/20/20 `cosine` | 0.8431 | ep 74/100 | 0.65% | — | 尾窗最平，但 best 更高 |
+
+读数：
+
+1. **Parent 从 60 → 100 只多降 1.8%**（0.8399 → 0.8246），远小于 30 → 60 的 6.5%。
+   对 lr 恒为 1e-3 的 AdamW 来说，这条曲线已经进入「抖动下降」段：尾窗跨度 6.58%（比 60 ep 的 4.03% 还大），
+   说明**每次刷新最优都靠运气式的单轮波动**，而不是稳定收敛。
+2. **「最优 epoch = 最后一轮/倒数第二轮」在三档预算里全部成立**（29/30、59/60、98/100）。
+   这条规律本身就是结论：**瓶颈不是 epoch 数，而是固定 lr 让它无法收敛到稳定点**。
+   继续加到 200 ep 的预期收益可以用 30→60（−6.5%）→ 60→100（−1.8%）的趋势外推：
+   边际收益按 ~1/3 递减，200 ep 大约只能再拿到 0.6%。
+3. **`cosine` 在大预算下仍然不划算**：它把尾窗压平，但 best 值本身更高（60 ep: 0.8710 vs 0.8399）。
+   退火曲线在 Parent 这种「还需要大步走」的阶段等于提前刹车，§11.15 第 3 条在 100 ep 上重复出现。
+
+### 11.17 S4（7 通道）上再加 `level_branch`：1.2314 → 1.1284 K（2026-12-07 补充）
+
+§11.8 的 S4 满量读数是 1.3467 K（旧 Parent 16/6/32），§11.11 把 Parent 扩容 + `full` 注入后降到
+**1.2314 K**，但那两条都**没有** `level_branch`。`level_branch` 在 S2 上是标配（§11.10），
+可在 S4 上从未在同一配置下验证过「加了会不会更好」。本轮把 **S2 现役配置原样搬到 S4** 跑满 30/30/20：
+
+```bash
+ms-hto train --data-root train_data/s4 --scope level4 \
+  --output outputs/level4_ab_level_seed42 --device cuda \
+  --coarse-size 32 --patch-size 16 --patch-overlap 8 --width 48 --fno-modes 12 \
+  --unet-base-channels 32 --patch-batch-size 32 \
+  --condition-injection full --level-branch --level-loss-weight 1.0 \
+  --batch-size 8 --seed 42 --epochs-global 30 --epochs-local-pretrain 30 \
+  --epochs-conditional 20 --lr-scheduler none
+```
+
+**S4（7 通道、15000 帧、3000 测试样本）目前全部读数**：
+
+| 产物 | Parent 配置 | 条件注入 | `level_branch` | 预算 | test MAE | test RMSE | max abs |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `level4_short` | 16 / 6 / w32 | `bottleneck` | 否 | 3/3/2 | 2.1282 | 2.8468 | 21.95 |
+| `level4_full30` | 16 / 6 / w32 | `bottleneck` | 否 | 30/30/20 | 1.3467 | 1.8472 | 15.85 |
+| `level4_parentbig` | 32 / 12 / w48 | `bottleneck` | 否 | 30/**1**/1 | 1.3839 | 1.9044 | 17.19 |
+| `level4_parentbig_full` | 32 / 12 / w48 | `bottleneck` | 否 | 30/30/20 | 1.3002 | 1.8081 | 16.57 |
+| `level4_parentbig_fullinj` | 32 / 12 / w48 | `full` | 否 | 30/30/20 | 1.2314 | 1.7100 | 16.13 |
+| **`level4_ab_level_seed42`** | 32 / 12 / w48 | `full` | **是** | 30/30/20 | **1.1284** | **1.5832** | 18.05 |
+
+读数：
+
+1. **`level_branch` 在 S4 上同样有效**：MAE **1.2314 → 1.1284（−8.4%）**、RMSE **1.7100 → 1.5832（−7.4%）**，
+   参数只 +1,344（3,150,019 → 3,151,363，全部来自 7 通道的 `input_projection`）。S2 上同一步是 −6.2%（§11.10），
+   即**分解在 7 通道档位上不但没坏，收益还略大**。
+2. **但收益的构成与 S2 完全相反**：S2 上 `level_branch` 主要修**电平**（电平 MAE 0.1181 → 0.1027），
+   S4 上电平项反而**变差**（0.7346 → 0.8503），收益全部来自**形状项**（0.9723 → 0.7210）。
+   原因是 S4 的 Parent 电平本身就不准（Parent test MAE 1.4511 K、`bias_rms` 1.06 K）：
+   把均值从场分支剥离后，电平头在没有足够信息时会把误差「锁死」，而场分支只管形状、反而更专注。
+3. **误差结构完全不同**：`dc_share` **0.585**（S2 只有 0.064）→ S4 的**近 6 成误差在电平**。
+   对照 `oracle16`（真值 → 16×16 → 上采样）0.5369，1.1284 仍是天花板的 **2.1×**；
+   而 S2 的 0.3927 已经**低于**自己的 `oracle16`（0.4288）。两侧的瓶颈不是同一个东西。
+4. **仍未收敛，且 Parent 曲线不稳定**：`global` best 1.7069 出现在 **ep27/30**、末轮反弹到 2.2065
+   （尾窗 29.3%）——`level_branch` 把 Parent 的目标改成「残差 MSE + 电平 MSE」，两者在 S4 上的量级
+   不匹配时曲线会抖；`local_pretrain` / `conditional` 的尾窗只有 0.70% / 0.42%，即**后两段是收敛的**。
+   S4 上还没试过 `cosine` 或更长预算，`level_loss_weight` 也没扫过。
+
+**缺口（必须写明的限制）**：S4 上**没有任何参数对齐的基线**——`unet_full` / `fno_full` /
+`sau_fno` / `fno_unet_parallel` 一次都没在 S4 上跑过（S2 上做的 §11.13 对照没有跨 level 复现）。
+所以「S4 上 MS-HTO 的 1.1284 K 算好还是算差」目前只能对**盲基线**（7.757 K，好 6.9×）和
+**自己的 oracle 天花板**（0.5369 K，差 2.1×）作答，**不能**说「分解在 S4 上仍/不再必要」。
+要回答后者，需要把 `--arch unet_full --base-channels 83` 与 `--arch sau_fno` 在同一份 S4 数据上各跑一次。
 
