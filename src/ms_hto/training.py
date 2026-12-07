@@ -37,19 +37,24 @@ def choose_device(requested: str) -> torch.device:
 
 def model_config(model: MSHTO) -> dict[str, Any]:
     parent_layer = model.parent.input_projection
-    refiner_layer = model.refiner.encoder1.layers[0]
-    return {
+    config: dict[str, Any] = {
         "in_channels": model.in_channels,
         "coarse_size": model.coarse_size,
         "patch_size": model.patch_size,
         "patch_overlap": model.patch_overlap,
         "width": parent_layer.out_channels,
         "fno_modes": model.parent.spectral_layers[0].modes,
-        "unet_base_channels": refiner_layer.out_channels,
+        "unet_base_channels": model.refiner.base_channels,
         "patch_batch_size": model.patch_batch_size,
         "condition_injection": model.refiner.condition_injection,
         "level_branch": model.level_branch,
+        "refiner_arch": model.refiner_arch,
     }
+    if model.refiner_arch == "gno":
+        # U-Net checkpoint 里不写这个键，保持老检查点逐字节可复现
+        config["gno_layers"] = model.refiner.layers
+        config["gno_radius"] = model.refiner.radius
+    return config
 
 
 def configure_model_level(model: MSHTO, standardizer: ICStandardizer) -> None:

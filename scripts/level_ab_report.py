@@ -30,6 +30,10 @@ S2 的电平占了信号能量的 59.1%（``level_std=15.18 K`` / ``target_std=1
         --checkpoint outputs/level2_ab_level_seed42/best_ms_hto.pt \\
         --data-root train_data/s2 --scope level2 --split test \\
         --json outputs/level2_ab_level_branch.json
+
+``--checkpoint`` 同时接受 **MS-HTO 检查点**与 **零分解基线检查点**
+（`ms_hto.models.baselines`，``model_config`` 里带 ``arch`` 键），因此可以
+把「全分辨率 FNO / 全图 U-Net」直接放进同一张电平-形状分解表（§11.13）。
 """
 
 from __future__ import annotations
@@ -43,10 +47,31 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from ms_hto.baselines import load_baseline_checkpoint
 from ms_hto.data.ic_thermbench import MatThermalDataset, resolve_dataset_dir
 from ms_hto.training import choose_device, is_parent_only_state, load_checkpoint
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_any_checkpoint(
+    path: str | Path, device: torch.device
+) -> tuple[torch.nn.Module, object, dict, str]:
+    """同时支持 MS-HTO 与零分解基线检查点，返回 ``(model, standardizer, ckpt, kind)``。
+
+    ``kind`` 为 ``"ms_hto"`` 或 ``"baseline"``。基线检查点的 ``model_config`` 带
+    ``arch`` 键（见 `ms_hto.models.baselines`），据此分流；两条路径都不会静默
+    加载错模型。
+    """
+    checkpoint = torch.load(
+        Path(path).expanduser(), map_location=device, weights_only=False
+    )
+    config = checkpoint.get("model_config") if isinstance(checkpoint, dict) else None
+    if isinstance(config, dict) and "arch" in config:
+        model, standardizer, checkpoint = load_baseline_checkpoint(path, device)
+        return model, standardizer, checkpoint, "baseline"
+    model, standardizer, checkpoint = load_checkpoint(path, device)
+    return model, standardizer, checkpoint, "ms_hto"
 
 
 def decompose_level_error(
@@ -116,8 +141,9 @@ def _infer(
     batch_size: int,
     num_workers: int,
 ) -> tuple[dict[str, float], dict[str, object]]:
-    model, standardizer, checkpoint = load_checkpoint(checkpoint_path, device)
-    parent_only = is_parent_only_state(checkpoint["model_state"])
+    model, standardizer, checkpoint, kind = load_any_checkpoint(checkpoint_path, device)
+    parent_only = kind == "ms_hto" and is_parent_only_state(checkpoint["model_state"])
+    level_branch = bool(getattr(model, "level_branch", False))
     dataset = MatThermalDataset(directory, scope, split, standardizer=standardizer)
     loader = DataLoader(
         dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers
@@ -129,16 +155,17 @@ def _infer(
     with torch.inference_mode():
         for inputs, target in loader:
             inputs = inputs.to(device)
-            prediction = (
-                model.predict_parent(inputs)
-                if parent_only
-                else model(inputs, use_condition=True)
-            )
+            if parent_only:
+                prediction = model.predict_parent(inputs)
+            elif kind == "baseline":
+                prediction = model(inputs)
+            else:
+                prediction = model(inputs, use_condition=True)
             predictions.append(
                 standardizer.denormalize_target(prediction.squeeze(1)).cpu().numpy()
             )
             targets.append(standardizer.denormalize_target(target).cpu().numpy())
-            if model.level_branch:
+            if level_branch:
                 # 只跑主干取电平头，用来把「电平头好不好」和「场分支好不好」分开
                 head_levels.append(
                     (
@@ -164,6 +191,11 @@ def _infer(
         "checkpoint": str(Path(checkpoint_path).expanduser().resolve()),
         "stage": checkpoint.get("stage"),
         "epoch": checkpoint.get("epoch"),
+        "kind": kind,
+        "arch": checkpoint["model_config"].get("arch", "ms_hto"),
+        "parameters": int(
+            sum(parameter.numel() for parameter in model.parameters())
+        ),
         "level_branch": bool(checkpoint["model_config"].get("level_branch", False)),
         "parent_only_state": parent_only,
         "samples": int(truth.shape[0]),
@@ -207,14 +239,16 @@ def main() -> int:
 
     print(f"== {args.scope} / {args.split}  ({directory})")
     print(
-        f"{'run':<32} {'MAE':>7} {'RMSE':>7} {'lvlMAE':>7} {'lvlRMSE':>8} "
-        f"{'shapeRMSE':>9} {'bias':>7} {'DC%':>6} {'slope':>6} {'headMAE':>8}"
+        f"{'run':<32} {'params':>10} {'MAE':>7} {'RMSE':>7} {'lvlMAE':>7} "
+        f"{'lvlRMSE':>8} {'shapeRMSE':>9} {'bias':>7} {'DC%':>6} {'slope':>6} "
+        f"{'headMAE':>8}"
     )
     for row in rows:
         head = row.get("level_head_mae_K")
         head_text = "-" if head is None else f"{head:8.4f}"
         print(
-            f"{row['name']:<32} {row['mae_K']:7.4f} {row['rmse_K']:7.4f} "
+            f"{row['name']:<32} {row['parameters']:10,d} {row['mae_K']:7.4f} "
+            f"{row['rmse_K']:7.4f} "
             f"{row['level_mae_K']:7.4f} {row['level_rmse_K']:8.4f} "
             f"{row['shape_rmse_K']:9.4f} {row['level_bias_K']:+7.3f} "
             f"{100 * row['dc_share']:6.1f} {row['level_slope']:6.3f} {head_text:>8}"

@@ -3,9 +3,8 @@ from __future__ import annotations
 import math
 
 import torch
+from torch import nn
 from torch.nn import functional as F
-
-from ms_hto.models.refiner import PatchRefiner
 
 
 def _padded_size(size: int, patch_size: int, stride: int) -> int:
@@ -23,7 +22,7 @@ def _hann_window(patch_size: int, device: torch.device, dtype: torch.dtype) -> t
 
 
 def assemble_refined_field(
-    refiner: PatchRefiner,
+    refiner: nn.Module,
     values: torch.Tensor,
     parent_field: torch.Tensor,
     patch_size: int,
@@ -31,6 +30,12 @@ def assemble_refined_field(
     patch_batch_size: int = 32,
     use_condition: bool = True,
 ) -> torch.Tensor:
+    """把 ``(values, 条件)`` 逐 patch 送进 Child，再按 Hann 权重拼回全场。
+
+    ``refiner`` 可以是 U-Net 版 :class:`~ms_hto.models.refiner.PatchRefiner`，
+    也可以是 GNO 版 :class:`~ms_hto.models.gno.GraphKernelRefiner`——两者签名相同：
+    ``refiner(patch (B,C,P,P), condition (B,1,P,P) | None) -> residual (B,1,P,P)``。
+    """
     if values.ndim != 4 or parent_field.shape != (
         values.shape[0],
         1,

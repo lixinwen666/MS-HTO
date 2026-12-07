@@ -4,12 +4,14 @@ import torch
 
 from ms_hto.cli import (
     DEFAULT_CONFIG,
+    GNO_CONFIG,
     PROJECT_ROOT,
     _default_data_root,
     _default_output_dir,
     build_parser,
 )
 from ms_hto.data.ic_thermbench import ICStandardizer
+from ms_hto.models.gno import GraphKernelRefiner
 from ms_hto.models.ms_hto import MSHTO
 from ms_hto.training import (
     _make_optimizer,
@@ -259,6 +261,91 @@ def test_default_config_selects_full_condition_injection() -> None:
     assert config["condition_injection"] == "full"
     assert build_parser().parse_args(["train"]).condition_injection is None
     assert make_model().refiner.condition_injection == "bottleneck"
+
+
+def test_gno_checkpoint_survives_round_trip(tmp_path) -> None:
+    """``evaluate`` 只用 checkpoint 里的 ``model_config`` 重建模型，GNO 必须能原样重建。"""
+    model = MSHTO(
+        in_channels=3,
+        coarse_size=8,
+        patch_size=8,
+        patch_overlap=4,
+        width=8,
+        fno_modes=3,
+        unet_base_channels=8,
+        patch_batch_size=8,
+        condition_injection="full",
+        refiner_arch="gno",
+        gno_layers=2,
+        gno_radius=2,
+    )
+    state = {name: value.clone() for name, value in model.state_dict().items()}
+    path = save_checkpoint(tmp_path, model, state, "conditional")
+
+    loaded, _, checkpoint = load_checkpoint(path, torch.device("cpu"))
+
+    assert checkpoint["model_config"]["refiner_arch"] == "gno"
+    assert checkpoint["model_config"]["gno_layers"] == 2
+    assert checkpoint["model_config"]["gno_radius"] == 2
+    assert isinstance(loaded.refiner, GraphKernelRefiner)
+    assert loaded.refiner.radius == 2
+    for name, value in loaded.state_dict().items():
+        torch.testing.assert_close(value, state[name])
+
+
+def test_cli_train_accepts_refiner_arch_flags() -> None:
+    parser = build_parser()
+    assert parser.parse_args(["train"]).refiner_arch is None
+    assert parser.parse_args(["train"]).gno_layers is None
+    assert parser.parse_args(["train"]).gno_radius is None
+    args = parser.parse_args(
+        ["train", "--refiner-arch", "gno", "--gno-layers", "4", "--gno-radius", "1"]
+    )
+    assert (args.refiner_arch, args.gno_layers, args.gno_radius) == ("gno", 4, 1)
+    assert parser.parse_args(["few-shot", "--refiner-arch", "gno"]).refiner_arch == "gno"
+    assert parser.parse_args(["few-shot", "--gno-radius", "2"]).gno_radius == 2
+    try:
+        parser.parse_args(["train", "--refiner-arch", "transformer"])
+    except SystemExit as error:
+        assert error.code == 2
+    else:
+        raise AssertionError("unknown refiner arch should be rejected by the CLI")
+
+
+def test_gno_preset_config_builds_gno_child() -> None:
+    """``configs/ic_thermbench_s2_gno.json`` 与 ``_train`` 的 kwargs 映射保持一致。"""
+    config = json.loads(GNO_CONFIG.read_text(encoding="utf-8"))
+    assert config["refiner_arch"] == "gno"
+    assert config["gno_layers"] == 4
+    assert config["gno_radius"] == 1
+    # 与 U-Net 对照跑共用同一份数据/三阶段/优化器/seed，只换 Child
+    assert config["epochs_global"] == 30
+    assert config["epochs_local_pretrain"] == 30
+    assert config["epochs_conditional"] == 20
+    assert config["condition_injection"] == "full"
+    assert config["level_branch"] is True
+    assert config["seed"] == 42
+
+    model = MSHTO(
+        in_channels=3,
+        coarse_size=config["coarse_size"],
+        patch_size=config["patch_size"],
+        patch_overlap=config["patch_overlap"],
+        width=config["width"],
+        fno_modes=config["fno_modes"],
+        unet_base_channels=config["unet_base_channels"],
+        patch_batch_size=config["patch_batch_size"],
+        condition_injection=config["condition_injection"],
+        level_branch=config["level_branch"],
+        refiner_arch=config["refiner_arch"],
+        gno_layers=config["gno_layers"],
+        gno_radius=config["gno_radius"],
+    )
+    assert isinstance(model.refiner, GraphKernelRefiner)
+    assert (model.refiner.layers, model.refiner.radius) == (4, 1)
+    # 参数量与 U-Net Child（481,313）同量级，A/B 才不是「拿容量换架构」
+    refiner_parameters = sum(p.numel() for p in model.refiner.parameters())
+    assert 0.9 < refiner_parameters / 481_313 < 1.5
 
 
 def test_cli_default_paths_are_repo_relative() -> None:

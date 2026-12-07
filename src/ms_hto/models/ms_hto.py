@@ -5,12 +5,22 @@ from torch import nn
 from torch.nn import functional as F
 
 from ms_hto.models.fno import FNO2d
+from ms_hto.models.gno import GraphKernelRefiner
 from ms_hto.models.patches import assemble_refined_field
 from ms_hto.models.refiner import PatchRefiner
+
+#: Child（局部细化器）可选的算子族：``unet``=Patch-UNet（默认、历史口径），
+#: ``gno``=图核网络（Graph Neural Operator，见 ``models/gno.py``）。
+REFINER_ARCHITECTURES = ("unet", "gno")
 
 
 class MSHTO(nn.Module):
     """Global FNO predictor followed by a conditioned local residual refiner.
+
+    ``refiner_arch``：Child 的算子族。``"unet"`` 是 ``PatchRefiner``（3 尺度卷积
+    U-Net，默认）；``"gno"`` 把同一个 patch 变成 256 个节点，用固定邻域图上的
+    图核积分做消息传递（``GraphKernelRefiner``）。两者的接口、条件注入语义与
+    零初始化约定完全一致，只有 ``gno`` 会用到 ``gno_layers`` / ``gno_radius``。
 
     ``level_branch=True`` 打开「显式电平」分解：目标写成一维电平与残差场之和
 
@@ -41,10 +51,18 @@ class MSHTO(nn.Module):
         patch_batch_size: int = 32,
         condition_injection: str = "bottleneck",
         level_branch: bool = False,
+        refiner_arch: str = "unet",
+        gno_layers: int = 8,
+        gno_radius: int = 1,
     ) -> None:
         super().__init__()
         if in_channels < 1:
             raise ValueError("in_channels must be positive")
+        if refiner_arch not in REFINER_ARCHITECTURES:
+            raise ValueError(
+                f"unsupported refiner_arch: {refiner_arch!r}; "
+                f"choose from {REFINER_ARCHITECTURES}"
+            )
         if coarse_size < 4:
             raise ValueError("coarse_size must be at least 4")
         if patch_size < 4:
@@ -57,14 +75,24 @@ class MSHTO(nn.Module):
         self.patch_overlap = patch_overlap
         self.patch_batch_size = patch_batch_size
         self.level_branch = bool(level_branch)
+        self.refiner_arch = refiner_arch
         self.parent = FNO2d(
             in_channels, width=width, modes=fno_modes, level_head=self.level_branch
         )
-        self.refiner = PatchRefiner(
-            in_channels,
-            base_channels=unet_base_channels,
-            condition_injection=condition_injection,
-        )
+        if refiner_arch == "gno":
+            self.refiner = GraphKernelRefiner(
+                in_channels,
+                base_channels=unet_base_channels,
+                condition_injection=condition_injection,
+                layers=gno_layers,
+                radius=gno_radius,
+            )
+        else:
+            self.refiner = PatchRefiner(
+                in_channels,
+                base_channels=unet_base_channels,
+                condition_injection=condition_injection,
+            )
         # (level_std, residual_std, level_mean, target_mean, target_std)，单位 K；
         # 由 training.configure_model_level 在训练 / 加载检查点时注入。
         self._level_scales: tuple[float, float, float, float, float] | None = None

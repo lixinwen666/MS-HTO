@@ -88,6 +88,7 @@ class PatchRefiner(nn.Module):
                 f"choose from {CONDITION_INJECTIONS}"
             )
         self.in_channels = in_channels
+        self.base_channels = base_channels
         self.condition_injection = condition_injection
         self.encoder1 = ConvBlock(in_channels, base_channels)
         self.encoder2 = ConvBlock(base_channels, base_channels * 2)

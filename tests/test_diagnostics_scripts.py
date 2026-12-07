@@ -15,7 +15,9 @@ from types import ModuleType
 import numpy as np
 import torch
 
+from ms_hto.data.ic_thermbench import ICStandardizer
 from ms_hto.models.ms_hto import MSHTO
+from ms_hto.training import configure_model_level
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
@@ -121,3 +123,52 @@ def test_refined_matches_model_forward_with_same_parent_field() -> None:
         via_script = module.refined(model, inputs, parent_field)
     assert via_script.shape == direct.shape
     torch.testing.assert_close(via_script, direct)
+
+
+def test_ablation_parent_only_honours_level_branch() -> None:
+    """A 行（只有 Parent）必须像 ``load_checkpoint`` 一样注入电平尺度。
+
+    ``level_branch=True`` 的 ``predict_parent`` 需要 ``level_std`` / ``residual_std``
+    才能把 ``(电平, 去均值残差场)`` 换回物理温度；漏掉 ``configure_model_level``
+    时脚本会直接抛 ``RuntimeError``（历史上 ``level_branch`` 检查点就是这个表现）。
+    """
+    module = load_script("ablation")
+    config = {
+        "in_channels": 3,
+        "coarse_size": 8,
+        "patch_size": 8,
+        "patch_overlap": 4,
+        "width": 8,
+        "fno_modes": 3,
+        "unet_base_channels": 8,
+        "patch_batch_size": 8,
+        "level_branch": True,
+    }
+    model = MSHTO(**config).eval()
+    standardizer = ICStandardizer(
+        input_mean=[0.0, 0.0, 0.0],
+        input_std=[1.0, 1.0, 1.0],
+        target_mean=340.0,
+        target_std=20.0,
+        level_mean=340.0,
+        level_std=19.0,
+        residual_std=6.5,
+    )
+    # 参照模型也要注入尺度，否则 ``model.predict_parent`` 自己就会抛异常
+    configure_model_level(model, standardizer)
+    parent_state = {
+        "model_config": config,
+        "model_state": model.parent.state_dict(),
+        "standardizer": standardizer.to_dict(),
+        "stage": "global",
+        "epoch": 1,
+    }
+    parent_only = module.build_parent_only(
+        parent_state, standardizer, torch.device("cpu")
+    )
+    inputs = torch.randn(2, 3, 16, 16)
+    with torch.no_grad():
+        standalone = parent_only.predict_parent(inputs)
+        from_full = model.predict_parent(inputs)
+    torch.testing.assert_close(standalone, from_full)
+    assert not parent_only.training

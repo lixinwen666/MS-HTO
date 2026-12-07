@@ -15,7 +15,7 @@ from ms_hto.data.ic_thermbench import (
     resolve_dataset_dir,
 )
 from ms_hto.few_shot import FewShotSettings, run_leave_one_case_out
-from ms_hto.models.ms_hto import MSHTO
+from ms_hto.models.ms_hto import REFINER_ARCHITECTURES, MSHTO
 from ms_hto.training import (
     choose_device,
     evaluate_full_model,
@@ -29,6 +29,9 @@ from ms_hto.training import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = PROJECT_ROOT / "configs" / "ic_thermbench_s2.json"
+#: Child 换成图核网络的同一份 S2 预设（对齐 A/B：只有 ``refiner_arch`` 与
+#: GNO 的宽度/分块不同，见 ``docs/s2_gno_child_report.md``）。
+GNO_CONFIG = PROJECT_ROOT / "configs" / "ic_thermbench_s2_gno.json"
 
 
 def _default_data_root(scope: str) -> Path:
@@ -85,6 +88,13 @@ def _train(args: argparse.Namespace) -> None:
         config["level_branch"] = True
     if args.level_loss_weight is not None:
         config["level_loss_weight"] = args.level_loss_weight
+    # Child 算子族也不在预设 JSON 里：命令行显式给值才覆盖
+    if args.refiner_arch is not None:
+        config["refiner_arch"] = args.refiner_arch
+    if args.gno_layers is not None:
+        config["gno_layers"] = args.gno_layers
+    if args.gno_radius is not None:
+        config["gno_radius"] = args.gno_radius
     scope = config["scope"]
     data_root = args.data_root or _default_data_root(scope)
     data_directory = resolve_dataset_dir(data_root, scope)
@@ -129,7 +139,15 @@ def _train(args: argparse.Namespace) -> None:
         patch_batch_size=int(config["patch_batch_size"]),
         condition_injection=str(config.get("condition_injection", "bottleneck")),
         level_branch=bool(config.get("level_branch", False)),
+        refiner_arch=str(config.get("refiner_arch", "unet")),
+        gno_layers=int(config.get("gno_layers", 8)),
+        gno_radius=int(config.get("gno_radius", 1)),
     ).to(device)
+    gno_summary = (
+        {"gno_layers": model.refiner.layers, "gno_radius": model.refiner.radius}
+        if model.refiner_arch == "gno"
+        else {}
+    )
     run_config = {
         "scope": scope,
         "data_directory": str(data_directory),
@@ -146,6 +164,9 @@ def _train(args: argparse.Namespace) -> None:
             "patch_batch_size": model.patch_batch_size,
             "condition_injection": model.refiner.condition_injection,
             "level_branch": model.level_branch,
+            "refiner_arch": model.refiner_arch,
+            "refiner_parameters": sum(p.numel() for p in model.refiner.parameters()),
+            **gno_summary,
         },
         "training": {
             "batch_size": batch_size,
@@ -190,6 +211,12 @@ def _few_shot(args: argparse.Namespace) -> None:
             config[key] = value
     if getattr(args, "level_branch", False):
         config["level_branch"] = True
+    if getattr(args, "refiner_arch", None) is not None:
+        config["refiner_arch"] = args.refiner_arch
+    if getattr(args, "gno_layers", None) is not None:
+        config["gno_layers"] = args.gno_layers
+    if getattr(args, "gno_radius", None) is not None:
+        config["gno_radius"] = args.gno_radius
     scope = config["scope"]
     data_root = args.data_root or _default_data_root(scope)
     output_value = args.output or str(PROJECT_ROOT / "outputs" / f"{scope}_few_shot_loco")
@@ -225,6 +252,9 @@ def _few_shot(args: argparse.Namespace) -> None:
         "patch_batch_size": int(config["patch_batch_size"]),
         "condition_injection": str(config.get("condition_injection", "bottleneck")),
         "level_branch": bool(config.get("level_branch", False)),
+        "refiner_arch": str(config.get("refiner_arch", "unet")),
+        "gno_layers": int(config.get("gno_layers", 8)),
+        "gno_radius": int(config.get("gno_radius", 1)),
     }
     print(f"scope: {scope}", flush=True)
     print(f"data root: {Path(data_root).expanduser().resolve()}", flush=True)
@@ -301,7 +331,12 @@ def _evaluate(args: argparse.Namespace) -> None:
 def _smoke_test(device_name: str) -> None:
     device = choose_device(device_name)
     values = torch.randn(2, 3, 32, 32, device=device)
-    for condition_injection in ("bottleneck", "full"):
+    combinations = [
+        (condition_injection, refiner_arch)
+        for refiner_arch in REFINER_ARCHITECTURES
+        for condition_injection in ("bottleneck", "full")
+    ]
+    for condition_injection, refiner_arch in combinations:
         model = MSHTO(
             in_channels=3,
             coarse_size=16,
@@ -312,6 +347,8 @@ def _smoke_test(device_name: str) -> None:
             unet_base_channels=8,
             patch_batch_size=16,
             condition_injection=condition_injection,
+            refiner_arch=refiner_arch,
+            gno_layers=2,
         ).to(device)
         with torch.no_grad():
             parent = model.predict_parent(values)
@@ -326,11 +363,11 @@ def _smoke_test(device_name: str) -> None:
         if not torch.allclose(conditioned, unconditioned, atol=1e-6, rtol=1e-6):
             raise RuntimeError(
                 "zero-initialized parent conditioning changed the initial output "
-                f"({condition_injection})"
+                f"({condition_injection}, {refiner_arch})"
             )
     print(
         f"MS-HTO smoke test passed on {device} "
-        "(condition_injection: bottleneck, full)",
+        "(refiner_arch: unet, gno | condition_injection: bottleneck, full)",
         flush=True,
     )
 
@@ -376,6 +413,27 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Parent 条件注入方式：bottleneck=只在 4×4 bottleneck 注入（历史口径，默认）；"
             "full=每个 decoder 尺度都注入 FiLM + 全局上下文向量"
+        ),
+    )
+    train_parser.add_argument(
+        "--refiner-arch",
+        choices=REFINER_ARCHITECTURES,
+        help=(
+            "Child 的算子族：unet=Patch-UNet（默认、历史口径）；"
+            "gno=图核网络（固定 Chebyshev 图上的图核积分，见 models/gno.py）"
+        ),
+    )
+    train_parser.add_argument(
+        "--gno-layers",
+        type=int,
+        help="GNO 的图核积分层数（--refiner-arch gno 时生效，默认 8）",
+    )
+    train_parser.add_argument(
+        "--gno-radius",
+        type=int,
+        help=(
+            "GNO 的邻域半径：1=3×3 图（9 邻居），2=5×5 图（25 邻居）；"
+            "默认 1（实测 radius=2 的单步耗时约 ×2）"
         ),
     )
     train_parser.add_argument(
@@ -472,6 +530,9 @@ def build_parser() -> argparse.ArgumentParser:
     few_shot_parser.add_argument(
         "--condition-injection", choices=("bottleneck", "full")
     )
+    few_shot_parser.add_argument("--refiner-arch", choices=REFINER_ARCHITECTURES)
+    few_shot_parser.add_argument("--gno-layers", type=int)
+    few_shot_parser.add_argument("--gno-radius", type=int)
 
     smoke_parser = subparsers.add_parser("smoke", help="run a synthetic forward-pass check")
     smoke_parser.add_argument("--device", default="cpu")

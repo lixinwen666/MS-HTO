@@ -37,6 +37,7 @@ from ms_hto.data.ic_thermbench import (
 from ms_hto.models.ms_hto import MSHTO
 from ms_hto.training import (
     choose_device,
+    configure_model_level,
     evaluate_full_model,
     evaluate_parent,
     load_checkpoint,
@@ -91,6 +92,21 @@ def _loader(
     return loader, dataset
 
 
+def build_parent_only(
+    parent_state: dict, standardizer: "ICStandardizer", device: torch.device
+) -> MSHTO:
+    """用 ``best_global.pt`` 的内容重建「只有 Parent」的模型。
+
+    ``level_branch=True`` 时，``predict_parent`` 的组合输出需要
+    ``level_std`` / ``residual_std`` 才能把 ``(电平, 去均值残差场)`` 换回物理温度，
+    所以必须像 ``load_checkpoint`` 那样调用 ``configure_model_level``，否则 A 行直接抛异常。
+    """
+    model = MSHTO(**parent_state["model_config"]).to(device)
+    model.parent.load_state_dict(parent_state["model_state"])
+    configure_model_level(model, standardizer)
+    return model.eval()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="IC-ThermBench 基线与三阶段消融对照")
     parser.add_argument(
@@ -121,8 +137,7 @@ def main() -> int:
     parent_state = torch.load(
         checkpoint_dir / "best_global.pt", map_location=device, weights_only=False
     )
-    parent_only = MSHTO(**parent_state["model_config"]).to(device)
-    parent_only.parent.load_state_dict(parent_state["model_state"])
+    parent_only = build_parent_only(parent_state, standardizer, device)
     loader, dataset = _loader(
         directory, args.scope, args.split, standardizer, args.batch_size, args.num_workers
     )
